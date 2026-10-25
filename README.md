@@ -20,6 +20,7 @@
 | `git-commit` | 生成、规范化或检查 Git 提交信息;用户明确要求时执行提交或推送 |
 | `writing-good-docs` | 写或重写一份成形文档时,先判断体裁再按该体裁的写作逻辑组织 |
 | `writing-plexus-notes` | 把笔记安全写入本机 Plexus Markdown 工作区 |
+| `svg-technical-diagrams` | 绘制技术笔记的可编辑 SVG 示意图，导出 PNG 并验收正文可读性 |
 | `with-doc` | 为单次任务维护一份人读的工作记录 |
 | `show-me` | 按真实执行顺序讲解仓库中的一个逻辑实现 |
 | `using-cursor-cli` | 低带宽调度本地 Cursor Agent CLI 做分析、规划、结构化自动化或隔离代码修改 |

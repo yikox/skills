@@ -1,0 +1,4 @@
+interface:
+  display_name: "技术笔记 SVG 示意图"
+  short_description: "为技术笔记绘制清晰的 SVG 示意图，导出 PNG 并检查正文可读性"
+  default_prompt: "使用 $svg-technical-diagrams 绘制技术笔记示意图，保留可编辑 SVG，导出 PNG，并检查正文宽度下的可读性。"

@@ -18,6 +18,7 @@
 | --- | --- |
 | `me` | 所有开发请求和个人任务管理请求必定加载；按具体任务触发条件读取个人规则专题文档 |
 | `git-commit` | 生成、规范化或检查 Git 提交信息;用户明确要求时执行提交或推送 |
+| [`git-diff-report`](<zh/git-diff-report/SKILL.md>) | 比较两个 Git 节点或本地与指定提交，生成含目录树、左右差异和中文备注的离线 HTML |
 | `code-review` | 开发完成后手动触发，直接规整本轮代码并修复明确的逻辑缺漏 |
 | `writing-good-docs` | 写或重写一份成形文档时,先判断体裁再按该体裁的写作逻辑组织 |
 | `writing-plexus-notes` | 把笔记安全写入本机 Plexus Markdown 工作区 |

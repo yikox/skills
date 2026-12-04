@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Git 差异报告</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #172536;
+      --muted: #526174;
+      --rule: #dce4ec;
+      --paper: #fff;
+      --panel: #f7f9fc;
+      --canvas: #edf1f6;
+      --accent: #195589;
+      --added: #e6f5ec;
+      --added-ink: #115c38;
+      --removed: #fcebed;
+      --removed-ink: #962c36;
+      --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+      --page-space: clamp(.55rem, 1.6vw, 1.4rem);
+      font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.5;
+      color: var(--ink);
+      background: var(--canvas);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      height: 100vh;
+      height: 100dvh;
+      min-height: 20rem;
+      margin: 0;
+    }
+    h1, h2, h3, p { margin: 0; }
+    code { font-family: var(--mono); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .skip-link {
+      position: fixed;
+      z-index: 2;
+      inset: .45rem auto auto .45rem;
+      padding: .45rem .65rem;
+      background: var(--paper);
+      color: var(--accent);
+      transform: translateY(-150%);
+    }
+    .skip-link:focus { transform: none; }
+    .masthead {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: .4rem 1rem;
+      padding: .65rem var(--page-space);
+      color: #fff;
+      background: #20364d;
+    }
+    .masthead h1 { font-size: clamp(1.12rem, 2.3vw, 1.45rem); letter-spacing: .035em; }
+    .legend { display: flex; gap: .45rem; }
+    .status-tag {
+      display: inline-block;
+      min-width: 1.28rem;
+      padding: .03rem .32rem;
+      border-radius: .25rem;
+      font-size: .73rem;
+      font-weight: 650;
+      line-height: 1.6;
+      text-align: center;
+      white-space: nowrap;
+      color: #334f67;
+      background: #e7edf5;
+    }
+    .status-added, .is-added { color: var(--added-ink); background: var(--added); }
+    .status-removed, .is-removed { color: var(--removed-ink); background: var(--removed); }
+    .workspace {
+      display: grid;
+      grid-template-columns: clamp(11.5rem, 19vw, 17rem) minmax(0, 1fr);
+      gap: var(--page-space);
+      min-height: 0;
+      padding: var(--page-space);
+    }
+    .tree-pane, .viewer {
+      min-width: 0;
+      min-height: 0;
+      border: 1px solid var(--rule);
+      border-radius: .55rem;
+      background: var(--paper);
+    }
+    .tree-pane { display: flex; flex-direction: column; }
+    .tree-caption {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: .35rem;
+      padding: .65rem .75rem;
+      border-bottom: 1px solid var(--rule);
+    }
+    .tree-caption h2 { font-size: .93rem; }
+    #file-count { color: var(--muted); font-size: .78rem; white-space: nowrap; }
+    .file-tree { min-height: 0; padding: .4rem .42rem .65rem; overflow: auto; }
+    .file-tree ul { margin: 0; padding: 0; list-style: none; }
+    .file-tree ul ul {
+      margin-inline-start: .52rem;
+      padding-inline-start: .42rem;
+      border-inline-start: 1px solid var(--rule);
+    }
+    .file-tree summary, .file-link {
+      padding: .29rem .38rem;
+      border-radius: .3rem;
+      font: inherit;
+      font-size: .85rem;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+      cursor: pointer;
+    }
+    .file-tree summary { font-weight: 650; }
+    .file-tree summary::marker { color: #61778d; }
+    .file-link {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: .35rem;
+      width: 100%;
+      border: 0;
+      text-align: start;
+      color: inherit;
+      background: transparent;
+    }
+    .file-link .status-tag { flex: none; }
+    .file-tree summary:hover, .file-link:hover { background: var(--panel); }
+    .file-link[aria-current="true"] {
+      box-shadow: inset .17rem 0 var(--accent);
+      font-weight: 650;
+      color: #15426b;
+      background: #e7f0fa;
+    }
+    .tree-empty { padding: .45rem; color: var(--muted); font-size: .85rem; }
+
+    /* 差异两侧与备注共用一个纵向滚动区，两侧的每对逻辑行共用一个表格行。 */
+    .viewer {
+      --compare-columns: minmax(0, 1fr) minmax(0, 1fr) clamp(11rem, 24%, 19rem);
+      position: relative;
+      overflow: auto;
+      scrollbar-gutter: stable;
+    }
+    .compare-grid { display: grid; grid-template-columns: var(--compare-columns); }
+    .code-span { grid-column: 1 / 3; min-width: 0; border-inline-end: 1px solid var(--rule); }
+    .compare-head {
+      position: sticky;
+      z-index: 1;
+      top: 0;
+      box-shadow: 0 1px 0 var(--rule);
+      background: var(--panel);
+    }
+    .column-heading {
+      min-width: 0;
+      padding: .5rem .7rem;
+      font-size: .83rem;
+      font-weight: 650;
+    }
+    .column-heading + .column-heading { border-inline-start: 1px solid var(--rule); }
+    .column-heading code, .column-heading small {
+      display: block;
+      font-size: .75rem;
+      font-weight: 400;
+      color: var(--muted);
+    }
+    .column-heading code {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+    .file-identity, .note-block { min-width: 0; padding: .7rem .8rem; overflow-wrap: anywhere; }
+    .file-meta { display: flex; align-items: center; gap: .5rem; color: var(--muted); font-size: .78rem; }
+    .file-path { margin-top: .18rem; font-size: 1.04rem; white-space: pre-wrap; }
+    .file-origin { display: flex; flex-wrap: wrap; gap: 0 .42rem; color: var(--muted); font-size: .82rem; }
+    .file-origin code { white-space: pre-wrap; }
+    .file-notice {
+      margin-top: .5rem;
+      padding: .35rem .55rem;
+      border-inline-start: 3px solid #bd8d3b;
+      color: #533b18;
+      background: #fff5e3;
+      font-size: .83rem;
+      white-space: pre-wrap;
+    }
+    .note-block { grid-column: 3; background: #fffcf3; }
+    .note-block h3 { margin-bottom: .27rem; color: #76501e; font-size: .78rem; }
+    .note-block p { font-size: .86rem; white-space: pre-wrap; }
+    .empty-state { padding: 1.4rem .8rem; border-top: 1px solid var(--rule); color: var(--muted); }
+    .hunk { border-top: 1px solid var(--rule); }
+    .hunk-title {
+      display: flex;
+      align-items: baseline;
+      gap: .55rem;
+      padding: .4rem .65rem;
+      font-size: .8rem;
+      font-weight: 500;
+      background: #eaf1f8;
+    }
+    .hunk-title code { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .hunk-number { flex: none; color: #2c5578; font-weight: 700; }
+    .diff-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+    .diff-table th { height: 0; padding: 0; }
+    .diff-cell { padding: 0; vertical-align: top; }
+    .diff-cell + .diff-cell { box-shadow: inset 1px 0 var(--rule); }
+    .is-gap { background: #f3f6fa; }
+    .line-grid {
+      display: grid;
+      grid-template-columns: 6.25ch 1.38rem minmax(0, 1fr);
+      align-items: baseline;
+      min-height: 1.55rem;
+      padding: .15rem .28rem .15rem 0;
+      font: .82rem/1.5 var(--mono);
+    }
+    .line-number, .line-sign { user-select: none; }
+    .line-number { padding-inline: .1rem .32rem; color: var(--muted); text-align: end; overflow-wrap: anywhere; }
+    .line-sign { text-align: center; font-weight: 700; }
+    .line-text { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; color: var(--ink); }
+    .eof-note { grid-column: 2 / -1; padding: .1rem .2rem; color: #76501e; font: .73rem/1.35 system-ui, sans-serif; }
+    @media (max-width: 54rem) {
+      .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+      .tree-pane { max-height: 27dvh; }
+      .tree-caption { padding-block: .35rem; }
+      .file-tree { padding-block: .2rem; }
+    }
+    @media (max-width: 42rem) {
+      .viewer { --compare-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      .notes-heading { display: none; }
+      .code-span { border-inline-end: 0; }
+      .note-block { grid-column: 1 / -1; border-top: 1px solid var(--rule); }
+      .line-grid { grid-template-columns: 4.8ch 1.08rem minmax(0, 1fr); font-size: .77rem; }
+      .line-number { font-size: .7rem; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#diff-scroll">跳过文件树，查看差异</a>
+  <header class="masthead">
+    <h1>Git 差异报告</h1>
+    <div class="legend" aria-label="颜色图例">
+      <span class="status-tag status-removed">− 删除</span>
+      <span class="status-tag status-added">+ 新增</span>
+    </div>
+  </header>
+  <div class="workspace">
+    <aside class="tree-pane" aria-labelledby="tree-heading">
+      <div class="tree-caption"><h2 id="tree-heading">变更文件</h2><span id="file-count"></span></div>
+      <nav class="file-tree" id="file-tree" aria-label="变更文件目录"></nav>
+    </aside>
+    <main class="viewer" id="diff-scroll" tabindex="0" aria-label="文件差异和备注">
+      <div class="compare-grid compare-head">
+        <div class="column-heading">左侧 · 修改前<code id="left-ref"></code></div>
+        <div class="column-heading">右侧 · 修改后<code id="right-ref"></code></div>
+        <div class="column-heading notes-heading">中文备注<small>文件摘要与逐块备注</small></div>
+      </div>
+      <div id="file-content"></div>
+      <noscript><p class="empty-state">请启用 JavaScript 以查看差异。</p></noscript>
+    </main>
+  </div>
+  <script type="application/json" id="report-data">__GIT_DIFF_REPORT_DATA__</script>
+  <script>
+    (() => {
+      'use strict';
+
+      const byId = (id) => document.getElementById(id);
+      const statuses = new Map([
+        ['A', '新增'], ['M', '修改'], ['D', '删除'], ['R', '重命名'],
+        ['T', '类型变更'], ['U', '未合并'], ['C', '复制'],
+      ]);
+      const tree = byId('file-tree');
+      const viewport = byId('diff-scroll');
+      const content = byId('file-content');
+      let activeButton;
+
+      function element(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      }
+
+      function statusTag(status, compact) {
+        const tone = status === 'A' ? ' status-added' : status === 'D' ? ' status-removed' : '';
+        return element('span', 'status-tag' + tone, compact ? status : statuses.get(status) ?? status);
+      }
+
+      function renderTree(files) {
+        const folder = () => ({ directories: new Map(), files: [] });
+        const root = folder();
+        for (const file of files) {
+          const parts = file.path.split('/');
+          const name = parts.pop();
+          let parent = root;
+          for (const part of parts) {
+            if (!parent.directories.has(part)) parent.directories.set(part, folder());
+            parent = parent.directories.get(part);
+          }
+          parent.files.push({ name, file });
+        }
+
+        let openFirst;
+        function renderFolder(parent) {
+          const list = element('ul');
+          for (const [name, child] of parent.directories) {
+            const item = element('li');
+            const details = element('details');
+            details.open = true;
+            details.append(element('summary', '', name), renderFolder(child));
+            item.append(details);
+            list.append(item);
+          }
+          for (const { name, file } of parent.files) {
+            const item = element('li');
+            const button = element('button', 'file-link');
+            const badge = statusTag(file.status, true);
+            badge.setAttribute('aria-hidden', 'true');
+            button.type = 'button';
+            button.title = file.path;
+            button.setAttribute('aria-label', file.path + '（' + (statuses.get(file.status) ?? file.status) + '）');
+            button.setAttribute('aria-controls', 'file-content');
+            button.append(element('span', 'file-name', name), badge);
+            const open = () => showFile(file, button);
+            button.addEventListener('click', open);
+            openFirst ??= open;
+            item.append(button);
+            list.append(item);
+          }
+          return list;
+        }
+
+        tree.append(renderFolder(root));
+        openFirst();
+      }
+
+      function noteBlock(className, label, text) {
+        if (!text?.trim()) return null;
+        const note = element('div', 'note-block ' + className);
+        note.append(element('h3', '', label), element('p', '', text));
+        return note;
+      }
+
+      function showFile(file, button) {
+        if (activeButton === button) {
+          viewport.scrollTop = 0;
+          return;
+        }
+        const overview = element('div', 'compare-grid file-overview');
+        const identity = element('div', 'code-span file-identity');
+        const meta = element('div', 'file-meta');
+        const status = statusTag(file.status, false);
+        status.classList.add('file-status');
+        meta.append(status, element('span', '', file.hunks.length + ' 个差异块'));
+        identity.append(meta, element('h2', 'file-path', file.path));
+        if (file.oldPath !== undefined) {
+          const origin = element('p', 'file-origin');
+          origin.append(element('span', '', '原路径'), element('code', '', file.oldPath));
+          identity.append(origin);
+        }
+        if (file.notice) identity.append(element('p', 'file-notice', file.notice));
+        overview.append(identity);
+        const summary = noteBlock('file-note', '文件摘要', file.note);
+        if (summary) overview.append(summary);
+
+        const view = document.createDocumentFragment();
+        view.append(overview);
+        if (file.hunks.length === 0) view.append(element('p', 'empty-state', '没有文本差异块。'));
+        else file.hunks.forEach((hunk, index) => view.append(renderHunk(hunk, index + 1)));
+        content.replaceChildren(view);
+        activeButton?.removeAttribute('aria-current');
+        button.setAttribute('aria-current', 'true');
+        activeButton = button;
+        viewport.scrollTop = 0;
+      }
+
+      function alignedRows(hunk) {
+        const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(hunk.header);
+        const nextNumber = range ? [Number(range[1]), Number(range[2])] : [null, null];
+        const rows = [];
+        const changes = [[], []];
+        let previous = [];
+        const makeLine = (side, prefix, text) => ({
+          number: nextNumber[side] === null ? '' : nextNumber[side]++, prefix, text,
+        });
+        function flushChanges() {
+          // 同一连续变更段按两侧各自的顺序配对，短边留空，不假造行号。
+          const [removed, added] = changes;
+          for (let i = 0, end = Math.max(removed.length, added.length); i < end; i++) {
+            rows.push([removed[i], added[i]]);
+          }
+          removed.length = added.length = 0;
+        }
+        for (const raw of hunk.lines) {
+          const prefix = raw[0];
+          if (prefix === '\\') {
+            // 无换行标记依附于原始 diff 的上一行（上下文行时两侧都标记）。
+            for (const line of previous) line.eof = raw;
+          } else if (prefix === ' ') {
+            flushChanges();
+            previous = [makeLine(0, prefix, raw.slice(1)), makeLine(1, prefix, raw.slice(1))];
+            rows.push(previous);
+          } else if (prefix === '-' || prefix === '+') {
+            const side = prefix === '-' ? 0 : 1;
+            const line = makeLine(side, prefix, raw.slice(1));
+            changes[side].push(line);
+            previous = [line];
+          }
+        }
+        flushChanges();
+        return rows;
+      }
+
+      function renderLine(line) {
+        if (!line) return element('td', 'diff-cell is-gap');
+        const tone = line.prefix === '-' ? ' is-removed' : line.prefix === '+' ? ' is-added' : '';
+        const cell = element('td', 'diff-cell' + tone);
+        const grid = element('div', 'line-grid');
+        grid.append(element('span', 'line-number', line.number), element('span', 'line-sign', line.prefix),
+          element('code', 'line-text', line.text));
+        if (line.eof) {
+          const flag = element('small', 'eof-note', '文件末尾无换行');
+          flag.title = line.eof;
+          grid.append(flag);
+        }
+        cell.append(grid);
+        return cell;
+      }
+
+      function renderHunk(hunk, number) {
+        const label = '块 ' + number;
+        const section = element('section', 'compare-grid hunk');
+        const code = element('div', 'code-span');
+        const title = element('h3', 'hunk-title');
+        title.append(element('span', 'hunk-number', label), element('code', '', hunk.header));
+        const table = element('table', 'diff-table');
+        table.setAttribute('aria-label', label + '左右对比');
+        const headers = table.createTHead().insertRow();
+        for (const name of ['左侧 · 修改前', '右侧 · 修改后']) {
+          const header = element('th');
+          header.scope = 'col';
+          header.append(element('span', 'sr-only', name));
+          headers.append(header);
+        }
+        const body = table.createTBody();
+        for (const [left, right] of alignedRows(hunk)) {
+          body.insertRow().append(renderLine(left), renderLine(right));
+        }
+        code.append(title, table);
+        section.append(code);
+        const note = noteBlock('hunk-note', label + ' · 备注', hunk.note);
+        if (note) section.append(note);
+        return section;
+      }
+
+      let report;
+      try {
+        report = JSON.parse(byId('report-data').textContent);
+        if (!report || typeof report.left !== 'string' || typeof report.right !== 'string' || !Array.isArray(report.files)) {
+          throw new Error('报告数据格式错误');
+        }
+      } catch {
+        content.append(element('p', 'empty-state', '无法读取差异数据。请重新生成报告。'));
+        return;
+      }
+      for (const side of ['left', 'right']) {
+        const label = byId(side + '-ref');
+        label.textContent = report[side];
+        label.title = report[side];
+      }
+      byId('file-count').textContent = report.files.length + ' 个';
+      if (report.files.length) renderTree(report.files);
+      else {
+        tree.append(element('p', 'tree-empty', '没有变更文件。'));
+        content.append(element('p', 'empty-state', '没有文件变更。'));
+      }
+    })();
+  </script>
+</body>
+</html>

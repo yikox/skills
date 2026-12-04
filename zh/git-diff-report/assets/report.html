@@ -38,15 +38,6 @@
     h1, h2, h3, p { margin: 0; }
     code { font-family: var(--mono); }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    .sr-only {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
     .skip-link {
       position: fixed;
       z-index: 2;
@@ -69,6 +60,9 @@
     }
     .masthead h1 { font-size: clamp(1.12rem, 2.3vw, 1.45rem); letter-spacing: .035em; }
     .legend { display: flex; gap: .45rem; }
+    .report-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .7rem; }
+    .note-save-status { color: #e6eef7; font-size: .78rem; }
+    .note-save-status:empty { display: none; }
     .status-tag {
       display: inline-block;
       min-width: 1.28rem;
@@ -82,8 +76,8 @@
       color: #334f67;
       background: #e7edf5;
     }
-    .status-added, .is-added { color: var(--added-ink); background: var(--added); }
-    .status-removed, .is-removed { color: var(--removed-ink); background: var(--removed); }
+    .status-added, .diff-cell.is-added { color: var(--added-ink); background: var(--added); }
+    .status-removed, .diff-cell.is-removed { color: var(--removed-ink); background: var(--removed); }
     .workspace {
       display: grid;
       grid-template-columns: clamp(11.5rem, 19vw, 17rem) minmax(0, 1fr);
@@ -148,7 +142,7 @@
     }
     .tree-empty { padding: .45rem; color: var(--muted); font-size: .85rem; }
 
-    /* 差异两侧与备注共用一个纵向滚动区，两侧的每对逻辑行共用一个表格行。 */
+    /* 差异两侧与备注共用纵向滚动区，代码列只在横向独立滚动。 */
     .viewer {
       --compare-columns: minmax(0, 1fr) minmax(0, 1fr) clamp(11rem, 24%, 19rem);
       position: relative;
@@ -199,8 +193,72 @@
       white-space: pre-wrap;
     }
     .note-block { grid-column: 3; background: #fffcf3; }
-    .note-block h3 { margin-bottom: .27rem; color: #76501e; font-size: .78rem; }
+    .note-block h3 { color: #76501e; font-size: .78rem; }
     .note-block p { font-size: .86rem; white-space: pre-wrap; }
+    .note-block p[data-empty="true"] { color: var(--muted); }
+    .line-comment {
+      margin-top: .45rem;
+      padding-top: .4rem;
+      border-top: 1px solid var(--rule);
+    }
+    .line-comment p { font-size: .86rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .line-comment-link {
+      padding: 0;
+      border: 0;
+      color: var(--accent);
+      background: transparent;
+      font: inherit;
+      font-size: .78rem;
+      font-weight: 650;
+      text-align: start;
+      text-decoration: underline;
+      cursor: pointer;
+    }
+    .line-dialog {
+      inset: auto var(--page-space) var(--page-space) auto;
+      width: min(24rem, calc(100% - 2 * var(--page-space)));
+      max-height: 75dvh;
+      margin: 0;
+      padding: .8rem;
+      overflow: auto;
+      border: 1px solid var(--rule);
+      border-radius: .55rem;
+      color: var(--ink);
+      background: var(--paper);
+      box-shadow: 0 .35rem 1.3rem #17253633;
+    }
+    .line-dialog::backdrop { background: #1725361a; }
+    .line-dialog h2 { font-size: .95rem; }
+    .line-dialog label { font-size: .83rem; }
+    .line-dialog .line-comment .note-actions, .line-dialog textarea { margin-top: .25rem; }
+    .line-comments-empty { margin-top: .45rem; color: var(--muted); font-size: .83rem; }
+    .note-heading, .note-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+    .note-heading { justify-content: space-between; margin-bottom: .27rem; }
+    .note-control {
+      padding: .18rem .45rem;
+      border: 1px solid var(--rule);
+      border-radius: .3rem;
+      color: var(--accent);
+      background: var(--paper);
+      font: inherit;
+      font-size: .78rem;
+      cursor: pointer;
+    }
+    .note-control:hover { background: #eaf1f8; }
+    .note-editor textarea {
+      display: block;
+      width: 100%;
+      min-height: 4.5rem;
+      margin-bottom: .3rem;
+      padding: .35rem .45rem;
+      border: 1px solid #a7b8c9;
+      border-radius: .3rem;
+      color: var(--ink);
+      background: var(--paper);
+      font: inherit;
+      font-size: .86rem;
+      resize: vertical;
+    }
     .empty-state { padding: 1.4rem .8rem; border-top: 1px solid var(--rule); color: var(--muted); }
     .hunk { border-top: 1px solid var(--rule); }
     .hunk-title {
@@ -214,24 +272,55 @@
     }
     .hunk-title code { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
     .hunk-number { flex: none; color: #2c5578; font-weight: 700; }
-    .diff-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
-    .diff-table th { height: 0; padding: 0; }
-    .diff-cell { padding: 0; vertical-align: top; }
-    .diff-cell + .diff-cell { box-shadow: inset 1px 0 var(--rule); }
+    .diff-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .code-pane {
+      min-width: 0;
+      overflow-x: auto;
+      overscroll-behavior-x: none;
+      scrollbar-width: thin;
+    }
+    .code-pane + .code-pane { border-inline-start: 1px solid var(--rule); }
+    .diff-lines {
+      width: max-content;
+      min-width: calc(100% + var(--code-overflow, 0px));
+      background: var(--paper);
+    }
+    .diff-cell, .line-grid, .line-gutter { background-color: inherit; }
     .is-gap { background: #f3f6fa; }
     .line-grid {
+      --gutter-columns: 6.25ch 1.38rem;
       display: grid;
-      grid-template-columns: 6.25ch 1.38rem minmax(0, 1fr);
-      align-items: baseline;
+      grid-template-columns: max-content auto;
+      grid-template-rows: 1.5em auto;
       min-height: 1.55rem;
       padding: .15rem .28rem .15rem 0;
       font: .82rem/1.5 var(--mono);
     }
-    .line-number, .line-sign { user-select: none; }
-    .line-number { padding-inline: .1rem .32rem; color: var(--muted); text-align: end; overflow-wrap: anywhere; }
+    .line-gutter {
+      position: sticky;
+      inset-inline-start: 0;
+      display: grid;
+      grid-template-columns: var(--gutter-columns);
+      user-select: none;
+    }
+    .line-number {
+      appearance: none;
+      min-width: 0;
+      padding: 0 .32rem 0 .1rem;
+      border: 0;
+      border-radius: .2rem;
+      color: var(--muted);
+      background: transparent;
+      font: inherit;
+      text-align: end;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .line-number:hover, .line-number:focus-visible { color: var(--accent); background: #eaf1f8; }
     .line-sign { text-align: center; font-weight: 700; }
-    .line-text { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; color: var(--ink); }
-    .eof-note { grid-column: 2 / -1; padding: .1rem .2rem; color: #76501e; font: .73rem/1.35 system-ui, sans-serif; }
+    .line-text { white-space: pre; tab-size: 4; color: var(--ink); }
+    .eof-note { grid-column: 2; padding: .1rem .2rem; color: #76501e; font: .73rem/1.35 system-ui, sans-serif; white-space: nowrap; }
+    .eof-note[aria-hidden="true"] { visibility: hidden; }
     @media (max-width: 54rem) {
       .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
       .tree-pane { max-height: 27dvh; }
@@ -243,7 +332,7 @@
       .notes-heading { display: none; }
       .code-span { border-inline-end: 0; }
       .note-block { grid-column: 1 / -1; border-top: 1px solid var(--rule); }
-      .line-grid { grid-template-columns: 4.8ch 1.08rem minmax(0, 1fr); font-size: .77rem; }
+      .line-grid { --gutter-columns: 4.8ch 1.08rem; font-size: .77rem; }
       .line-number { font-size: .7rem; }
     }
   </style>
@@ -252,9 +341,13 @@
   <a class="skip-link" href="#diff-scroll">跳过文件树，查看差异</a>
   <header class="masthead">
     <h1>Git 差异报告</h1>
-    <div class="legend" aria-label="颜色图例">
-      <span class="status-tag status-removed">− 删除</span>
-      <span class="status-tag status-added">+ 新增</span>
+    <div class="report-actions">
+      <div class="legend" aria-label="颜色图例">
+        <span class="status-tag status-removed">− 删除</span>
+        <span class="status-tag status-added">+ 新增</span>
+      </div>
+      <span id="note-save-status" class="note-save-status" role="status"></span>
+      <button id="download-report" class="note-control" type="button" hidden>另存 HTML</button>
     </div>
   </header>
   <div class="workspace">
@@ -266,12 +359,13 @@
       <div class="compare-grid compare-head">
         <div class="column-heading">左侧 · 修改前<code id="left-ref"></code></div>
         <div class="column-heading">右侧 · 修改后<code id="right-ref"></code></div>
-        <div class="column-heading notes-heading">中文备注<small>文件摘要与逐块备注</small></div>
+        <div class="column-heading notes-heading">中文备注<small>文件摘要、逐块备注与行注释</small></div>
       </div>
       <div id="file-content"></div>
       <noscript><p class="empty-state">请启用 JavaScript 以查看差异。</p></noscript>
     </main>
   </div>
+  <dialog id="line-dialog" class="line-dialog"></dialog>
   <script type="application/json" id="report-data">__GIT_DIFF_REPORT_DATA__</script>
   <script>
     (() => {
@@ -285,7 +379,37 @@
       const tree = byId('file-tree');
       const viewport = byId('diff-scroll');
       const content = byId('file-content');
+      const noteStatus = byId('note-save-status');
+      const lineDialog = byId('line-dialog');
+      const sideNames = { left: '修改前', right: '修改后' };
+      const mirroredOffsets = new WeakMap();
       let activeButton;
+      let saveActiveNote;
+      let codePanes = [];
+      let horizontalOffset = 0;
+
+      function scrollCodeTo(offset) {
+        horizontalOffset = offset;
+        for (const pane of codePanes) {
+          pane.scrollLeft = offset;
+          mirroredOffsets.set(pane, pane.scrollLeft);
+        }
+      }
+
+      function updateCodeOverflow() {
+        // 为短列和短差异块补齐滚动范围，使它们能到达同一个偏移。
+        content.style.removeProperty('--code-overflow');
+        const overflow = codePanes.reduce((max, pane) => Math.max(max, pane.scrollWidth - pane.clientWidth), 0);
+        content.style.setProperty('--code-overflow', overflow + 'px');
+        scrollCodeTo(Math.min(horizontalOffset, overflow));
+      }
+
+      content.addEventListener('scroll', ({target}) => {
+        if (!mirroredOffsets.has(target)) return;
+        // 记录浏览器实际应用的偏移，忽略同步回调而不丢掉微小的用户滚动。
+        if (target.scrollLeft !== mirroredOffsets.get(target)) scrollCodeTo(target.scrollLeft);
+      }, true);
+      window.addEventListener('resize', updateCodeOverflow);
 
       function element(tag, className, text) {
         const node = document.createElement(tag);
@@ -347,16 +471,74 @@
         openFirst();
       }
 
-      function noteBlock(className, label, text) {
-        if (!text?.trim()) return null;
+      function noteBlock(className, label, entry) {
         const note = element('div', 'note-block ' + className);
-        note.append(element('h3', '', label), element('p', '', text));
+        const heading = element('div', 'note-heading');
+        const edit = element('button', 'note-control');
+        edit.type = 'button';
+        heading.append(element('h3', '', label), edit);
+        const body = element('div');
+        note.append(heading, body);
+
+        function showPreview() {
+          const text = entry.note || '';
+          const preview = element('p', '', text || '暂无备注');
+          preview.dataset.empty = String(!text);
+          body.replaceChildren(preview);
+          edit.textContent = text ? '编辑' : '添加';
+          edit.setAttribute('aria-label', edit.textContent + label);
+          edit.hidden = false;
+        }
+
+        edit.addEventListener('click', () => {
+          saveActiveNote?.();
+          const form = element('form', 'note-editor');
+          const input = element('textarea');
+          input.rows = 3;
+          input.value = entry.note || '';
+          input.setAttribute('aria-label', label);
+          const actions = element('div', 'note-actions');
+          const save = element('button', 'note-control', '保存');
+          save.type = 'submit';
+          const cancel = element('button', 'note-control', '取消');
+          cancel.type = 'button';
+          actions.append(save, cancel);
+          form.append(input, actions);
+
+          function finish(keep, focus) {
+            if (keep) {
+              const text = input.value.trim();
+              if (text !== (entry.note || '')) {
+                if (text) entry.note = text;
+                else delete entry.note;
+                noteStatus.textContent = '备注有改动，请另存 HTML';
+              }
+            }
+            saveActiveNote = undefined;
+            showPreview();
+            if (focus) edit.focus({preventScroll: true});
+          }
+
+          // 切换文件、编辑另一条或另存时也保留当前输入。
+          saveActiveNote = () => finish(true, false);
+          form.addEventListener('submit', event => {
+            event.preventDefault();
+            finish(true, true);
+          });
+          cancel.addEventListener('click', () => finish(false, true));
+          edit.hidden = true;
+          body.replaceChildren(form);
+          input.focus({preventScroll: true});
+        });
+        showPreview();
         return note;
       }
 
       function showFile(file, button) {
+        saveActiveNote?.();
         if (activeButton === button) {
           viewport.scrollTop = 0;
+          scrollCodeTo(0);
           return;
         }
         const overview = element('div', 'compare-grid file-overview');
@@ -364,7 +546,8 @@
         const meta = element('div', 'file-meta');
         const status = statusTag(file.status, false);
         status.classList.add('file-status');
-        meta.append(status, element('span', '', file.hunks.length + ' 个差异块'));
+        const hunkCount = element('span');
+        meta.append(status, hunkCount);
         identity.append(meta, element('h2', 'file-path', file.path));
         if (file.oldPath !== undefined) {
           const origin = element('p', 'file-origin');
@@ -373,97 +556,253 @@
         }
         if (file.notice) identity.append(element('p', 'file-notice', file.notice));
         overview.append(identity);
-        const summary = noteBlock('file-note', '文件摘要', file.note);
-        if (summary) overview.append(summary);
+        overview.append(noteBlock('file-note', '文件摘要', file));
 
         const view = document.createDocumentFragment();
         view.append(overview);
-        if (file.hunks.length === 0) view.append(element('p', 'empty-state', '没有文本差异块。'));
-        else file.hunks.forEach((hunk, index) => view.append(renderHunk(hunk, index + 1)));
+        const nextNumber = [1, 1];
+        let hunkNumber = 0;
+        for (const section of file.sections) {
+          view.append(renderSection(section, section.header ? ++hunkNumber : null, nextNumber, file.noNewline));
+        }
+        hunkCount.textContent = hunkNumber + ' 个差异块';
+        if (!file.sections.length) view.append(element('p', 'empty-state', '没有可显示的文本内容。'));
         content.replaceChildren(view);
+        codePanes = [...content.querySelectorAll('.code-pane')];
+        horizontalOffset = 0;
+        updateCodeOverflow();
         activeButton?.removeAttribute('aria-current');
         button.setAttribute('aria-current', 'true');
         activeButton = button;
         viewport.scrollTop = 0;
       }
 
-      function alignedRows(hunk) {
-        const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(hunk.header);
-        const nextNumber = range ? [Number(range[1]), Number(range[2])] : [null, null];
-        const rows = [];
-        const changes = [[], []];
-        let previous = [];
-        const makeLine = (side, prefix, text) => ({
-          number: nextNumber[side] === null ? '' : nextNumber[side]++, prefix, text,
-        });
-        function flushChanges() {
-          // 同一连续变更段按两侧各自的顺序配对，短边留空，不假造行号。
-          const [removed, added] = changes;
-          for (let i = 0, end = Math.max(removed.length, added.length); i < end; i++) {
-            rows.push([removed[i], added[i]]);
-          }
-          removed.length = added.length = 0;
-        }
-        for (const raw of hunk.lines) {
-          const prefix = raw[0];
-          if (prefix === '\\') {
-            // 无换行标记依附于原始 diff 的上一行（上下文行时两侧都标记）。
-            for (const line of previous) line.eof = raw;
-          } else if (prefix === ' ') {
-            flushChanges();
-            previous = [makeLine(0, prefix, raw.slice(1)), makeLine(1, prefix, raw.slice(1))];
-            rows.push(previous);
-          } else if (prefix === '-' || prefix === '+') {
-            const side = prefix === '-' ? 0 : 1;
-            const line = makeLine(side, prefix, raw.slice(1));
-            changes[side].push(line);
-            previous = [line];
-          }
-        }
-        flushChanges();
-        return rows;
+      function lineLabel(side, line) {
+        return sideNames[side] + ' · 第 ' + line + ' 行';
       }
 
-      function renderLine(line) {
-        if (!line) return element('td', 'diff-cell is-gap');
-        const tone = line.prefix === '-' ? ' is-removed' : line.prefix === '+' ? ' is-added' : '';
-        const cell = element('td', 'diff-cell' + tone);
+      function lineCommentButton(className, side, line, text) {
+        const button = element('button', className, text);
+        button.type = 'button';
+        button.dataset.side = side;
+        button.dataset.line = line;
+        button.setAttribute('aria-haspopup', 'dialog');
+        return button;
+      }
+
+      function openLineComments(section, trigger, refreshSummary) {
+        saveActiveNote?.();
+        const {side, line: number} = trigger.dataset;
+        const line = Number(number);
+        const label = lineLabel(side, line);
+        const heading = element('div', 'note-heading');
+        const control = (text, type = 'button') => {
+          const button = element('button', 'note-control', text);
+          button.type = type;
+          return button;
+        };
+        const close = control('关闭');
+        close.addEventListener('click', () => lineDialog.close());
+        heading.append(element('h2', '', label), close);
+
+        const form = element('form', 'note-editor');
+        const field = element('label', '', '注释内容');
+        const input = element('textarea');
+        input.rows = 3;
+        input.required = true;
+        input.autofocus = true;
+        field.append(input);
+        const submit = control('添加注释', 'submit');
+        const cancel = control('取消编辑');
+        cancel.hidden = true;
+        const actions = element('div', 'note-actions');
+        actions.append(submit, cancel);
+        form.append(field, actions);
+        const list = element('div');
+        let editing;
+
+        function resetForm() {
+          editing = undefined;
+          input.value = '';
+          submit.textContent = '添加注释';
+          cancel.hidden = true;
+        }
+
+        function renderList() {
+          list.replaceChildren();
+          const comments = (section.lineComments ?? []).filter(comment => comment.side === side && comment.line === line);
+          if (!comments.length) list.append(element('p', 'line-comments-empty', '此行暂无注释'));
+          comments.forEach((comment, index) => {
+            const item = element('div', 'line-comment');
+            const buttons = element('div', 'note-actions');
+            const edit = control('编辑');
+            const remove = control('删除');
+            edit.setAttribute('aria-label', '编辑第 ' + (index + 1) + ' 条注释');
+            remove.setAttribute('aria-label', '删除第 ' + (index + 1) + ' 条注释');
+            edit.addEventListener('click', () => {
+              editing = comment;
+              input.value = comment.text;
+              submit.textContent = '保存';
+              cancel.hidden = false;
+              input.focus();
+            });
+            remove.addEventListener('click', () => {
+              section.lineComments.splice(section.lineComments.indexOf(comment), 1);
+              if (editing === comment) resetForm();
+              changed();
+              input.focus();
+            });
+            buttons.append(edit, remove);
+            item.append(element('p', '', comment.text), buttons);
+            list.append(item);
+          });
+        }
+
+        function changed() {
+          renderList();
+          refreshSummary();
+          noteStatus.textContent = '备注有改动，请另存 HTML';
+        }
+
+        form.addEventListener('submit', event => {
+          event.preventDefault();
+          const text = input.value.trim();
+          if (!text) return;
+          if (editing) {
+            if (editing.text !== text) {
+              editing.text = text;
+              changed();
+            }
+          } else {
+            (section.lineComments ??= []).push({side, line, text});
+            changed();
+          }
+          resetForm();
+          input.focus();
+        });
+        cancel.addEventListener('click', () => {
+          resetForm();
+          input.focus();
+        });
+        lineDialog.onclose = () => {
+          if (lineDialog.open) return;
+          // 汇总按钮可能已重绘或删除最后一条，找不到时回到原代码行。
+          const group = trigger.isConnected ? null : summaryGroup;
+          const selector = 'button[data-side="' + side + '"][data-line="' + line + '"]';
+          const target = group ? group.querySelector('.line-comments ' + selector) ?? group.querySelector(selector) : trigger;
+          target?.focus({preventScroll: true});
+        };
+        const summaryGroup = trigger.closest('.compare-grid');
+        renderList();
+        lineDialog.setAttribute('aria-label', label + ' · 行注释');
+        lineDialog.replaceChildren(heading, form, list);
+        lineDialog.showModal();
+      }
+
+      function renderLine(line, withEof, side) {
+        const tone = !line ? ' is-gap' : line.prefix === '-' ? ' is-removed' : line.prefix === '+' ? ' is-added' : '';
+        const cell = element('div', 'diff-cell' + tone);
         const grid = element('div', 'line-grid');
-        grid.append(element('span', 'line-number', line.number), element('span', 'line-sign', line.prefix),
-          element('code', 'line-text', line.text));
-        if (line.eof) {
+        const gutter = element('span', 'line-gutter');
+        const number = line ? lineCommentButton('line-number', side, line.number, line.number) : element('span');
+        if (line) {
+          number.title = lineLabel(side, line.number) + ' · 行注释';
+          number.setAttribute('aria-label', number.title);
+        }
+        gutter.append(number, element('span', 'line-sign', line?.prefix));
+        grid.append(gutter, element('code', 'line-text', line?.text));
+        if (withEof) {
+          // 同一行两侧保留等高的提示位，只在实际缺少末尾换行的一侧显示。
           const flag = element('small', 'eof-note', '文件末尾无换行');
-          flag.title = line.eof;
+          if (!line?.eof) flag.setAttribute('aria-hidden', 'true');
           grid.append(flag);
         }
         cell.append(grid);
         return cell;
       }
 
-      function renderHunk(hunk, number) {
-        const label = '块 ' + number;
-        const section = element('section', 'compare-grid hunk');
+      function renderSection(section, hunkNumber, nextNumber, noNewline) {
+        const isHunk = hunkNumber !== null;
+        const group = isHunk ? element('section', 'compare-grid hunk') : element('div', 'compare-grid');
         const code = element('div', 'code-span');
-        const title = element('h3', 'hunk-title');
-        title.append(element('span', 'hunk-number', label), element('code', '', hunk.header));
-        const table = element('table', 'diff-table');
-        table.setAttribute('aria-label', label + '左右对比');
-        const headers = table.createTHead().insertRow();
-        for (const name of ['左侧 · 修改前', '右侧 · 修改后']) {
-          const header = element('th');
-          header.scope = 'col';
-          header.append(element('span', 'sr-only', name));
-          headers.append(header);
+        group.append(code);
+        const label = isHunk ? '块 ' + hunkNumber : '';
+        if (isHunk) {
+          const title = element('h3', 'hunk-title');
+          title.append(element('span', 'hunk-number', label), element('code', '', section.header));
+          code.append(title);
         }
-        const body = table.createTBody();
-        for (const [left, right] of alignedRows(hunk)) {
-          body.insertRow().append(renderLine(left), renderLine(right));
+        const note = isHunk ? noteBlock('hunk-note', label + ' · 备注', section) : element('div', 'note-block');
+        const summary = element('div', 'line-comments');
+        note.append(summary);
+        group.append(note);
+
+        function refreshSummary() {
+          const entries = document.createDocumentFragment();
+          for (const {side, line, text} of section.lineComments ?? []) {
+            const item = element('div', 'line-comment');
+            item.append(lineCommentButton('line-comment-link', side, line, lineLabel(side, line)), element('p', '', text));
+            entries.append(item);
+          }
+          summary.replaceChildren(entries);
+          note.hidden = !isHunk && !summary.childElementCount;
         }
-        code.append(title, table);
-        section.append(code);
-        const note = noteBlock('hunk-note', label + ' · 备注', hunk.note);
-        if (note) section.append(note);
-        return section;
+        refreshSummary();
+        group.addEventListener('click', ({target}) => {
+          const trigger = target.closest('button[data-side][data-line]');
+          if (trigger) openLineComments(section, trigger, refreshSummary);
+        });
+
+        const pair = element('div', 'diff-pair');
+        const sides = ['left', 'right'].map(side => {
+          const pane = element('div', 'code-pane');
+          pane.tabIndex = 0;
+          pane.setAttribute('role', 'region');
+          pane.setAttribute('aria-label', (label ? label + ' · ' : '') + sideNames[side] + '代码');
+          const lines = element('div', 'diff-lines');
+          pane.append(lines);
+          pair.append(pane);
+          return lines;
+        });
+        for (const row of section.lines) {
+          const unchanged = typeof row === 'string';
+          const [left, right] = (unchanged ? [row, row] : row).map((text, side) => {
+            if (text === null) return null;
+            const number = nextNumber[side]++;
+            const prefix = unchanged ? '' : side === 0 ? '-' : '+';
+            return { number, prefix, text, eof: number === noNewline[side] };
+          });
+          const withEof = left?.eof || right?.eof;
+          sides[0].append(renderLine(left, withEof, 'left'));
+          sides[1].append(renderLine(right, withEof, 'right'));
+        }
+        code.append(pair);
+        return group;
+      }
+
+      function enableDownload(report) {
+        // 只复制未渲染的页面骨架，避免把滚动位置、输入框和文件树带入成品。
+        const page = document.documentElement.cloneNode(true);
+        const data = page.querySelector('#report-data');
+        data.textContent = '';
+        const button = byId('download-report');
+        button.hidden = false;
+        button.addEventListener('click', () => {
+          saveActiveNote?.();
+          // 源码和备注是纯文本，不能提前闭合保存文件里的 JSON 标签。
+          data.textContent = JSON.stringify(report).replace(/</g, '\\u003c');
+          const blob = new Blob(['<!doctype html>\n', page.outerHTML], {type: 'text/html;charset=utf-8'});
+          data.textContent = '';
+          const url = URL.createObjectURL(blob);
+          const link = element('a');
+          link.href = url;
+          link.download = 'git-diff-report-edited.html';
+          document.body.append(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          noteStatus.textContent = '已发起下载，原文件未修改';
+        });
       }
 
       let report;
@@ -476,6 +815,7 @@
         content.append(element('p', 'empty-state', '无法读取差异数据。请重新生成报告。'));
         return;
       }
+      if (report.files.length) enableDownload(report);
       for (const side of ['left', 'right']) {
         const label = byId(side + '-ref');
         label.textContent = report[side];

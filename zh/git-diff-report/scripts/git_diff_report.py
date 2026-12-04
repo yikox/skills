@@ -2,6 +2,8 @@
 """采集只读 Git 差异，和中文备注合成离线 HTML。"""
 
 import argparse
+from difflib import SequenceMatcher
+from itertools import chain, zip_longest
 import json
 import os
 from pathlib import Path
@@ -14,7 +16,8 @@ import sys
 TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "report.html"
 PLACEHOLDER = "__GIT_DIFF_REPORT_DATA__"
 DIFF_OPTIONS = (
-    "--raw", "-z", "--patch", "--unified=3", "--find-renames",
+    # 让 Git 输出完整上下文，直接从补丁还原比较时的两侧内容。
+    "--raw", "-z", "--patch", "--unified=1000000000", "--no-abbrev", "--find-renames",
     "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative",
     "--submodule=short", "--ignore-submodules=dirty",
 )
@@ -45,8 +48,39 @@ def resolve_commit(repo, ref):
     return oid, label
 
 
+def read_patch(block, versions, missing_newline):
+    """提取一段完整文本补丁，返回是否包含不可展示的二进制内容。"""
+    begun = False
+    previous = ()
+    for line in block.removesuffix(b"\n").decode("utf-8", errors="replace").split("\n"):
+        if line.startswith("@@ "):
+            if begun or not re.match(r"^@@ -[01](?:,\d+)? \+[01](?:,\d+)? @@", line):
+                raise ValueError("Git 没有返回完整的文件上下文")
+            begun = True
+        elif not begun:
+            if line.startswith(("Binary files ", "GIT binary patch")):
+                return True
+        elif line.startswith("\\ "):
+            for side in previous:
+                missing_newline[side] = True
+        else:
+            prefix = line[:1]
+            if prefix == " ":
+                previous = (0, 1)
+            elif prefix == "-":
+                previous = (0,)
+            elif prefix == "+":
+                previous = (1,)
+            else:
+                raise ValueError("Git 补丁中包含无法识别的行")
+            text = line[1:]
+            for side in previous:
+                versions[side].append(text)
+    return False
+
+
 def parse_diff(data):
-    """用 NUL 分隔的元数据读路径，用后续补丁读 hunk；不解析补丁里的路径引号。"""
+    """配对 NUL 路径记录与 Git 补丁，不从带引号的补丁标题解析路径。"""
     if not data:
         return []
     raw, separator, patch = data.partition(b"\0\0")
@@ -58,10 +92,11 @@ def parse_diff(data):
     files = []
     try:
         for record in records:
-            old_mode, new_mode, _, _, code = record[1:].decode("ascii").split()
+            old_mode, new_mode, old_oid, _, code = record[1:].decode("ascii").split()
             status = code[0]
             source = os.fsdecode(next(records))
-            file = {"path": source, "status": status, "hunks": []}
+            versions, missing_newline = [[], []], [False, False]
+            file = {"path": source, "status": status, "_versions": versions, "_missing": missing_newline}
             if status in ("R", "C"):
                 file["oldPath"] = source
                 file["path"] = os.fsdecode(next(records))
@@ -70,17 +105,15 @@ def parse_diff(data):
             if old_mode != new_mode and "000000" not in (old_mode, new_mode):
                 notices.append(f"文件模式：{old_mode} → {new_mode}。")
             # 类型变更的一个 raw 记录对应删除与新增两段补丁。
+            binary = False
             for _ in range(2 if status == "T" else 1):
-                text = next(patches).removesuffix(b"\n").decode("utf-8", errors="replace")
-                hunk = None
-                for line in text.split("\n"):
-                    if line.startswith("@@ "):
-                        hunk = {"header": line, "lines": []}
-                        file["hunks"].append(hunk)
-                    elif hunk is not None:
-                        hunk["lines"].append(line)
-                    elif line.startswith("Binary files ") and "二进制文件，不展示内容差异。" not in notices:
-                        notices.append("二进制文件，不展示内容差异。")
+                if read_patch(next(patches), versions, missing_newline):
+                    binary = True
+            if binary:
+                notices.append("二进制内容不展示。")
+            elif status in ("M", "R", "C") and not any(versions) and old_mode.startswith(("100", "120")):
+                # 纯重命名或权限变动没有文本补丁，两侧使用同一个旧 blob。
+                file["_same_blob"] = old_oid
             if notices:
                 file["notice"] = " ".join(notices)
             files.append(file)
@@ -89,6 +122,87 @@ def parse_diff(data):
     if next(patches, None) is not None:
         raise ValueError("Git 差异输出中有无法匹配路径的补丁")
     return files
+
+
+def align_rows(versions, no_newline):
+    """用去掉行首缩进后的语句找锚点，保留每边的原文、顺序和缺行。"""
+    before, after = versions
+    if before == after and no_newline[0] == no_newline[1]:
+        return before
+    keys_left = [line.lstrip(" \t") for line in before]
+    keys_right = [line.lstrip(" \t") for line in after]
+    matcher = SequenceMatcher(lambda text: not text, keys_left, keys_right)
+    rows = []
+    for kind, begin_left, end_left, begin_right, end_right in matcher.get_opcodes():
+        tail_left, tail_right = end_left, end_right
+        if kind == "replace":
+            # 匹配器可能跳过高频行；先配对共有的尾部，避免一次新增导致重复代码错位。
+            while (tail_left > begin_left and tail_right > begin_right
+                   and keys_left[tail_left - 1] == keys_right[tail_right - 1]):
+                tail_left -= 1
+                tail_right -= 1
+        pairs = chain(
+            zip_longest(range(begin_left, tail_left), range(begin_right, tail_right)),
+            zip(range(tail_left, end_left), range(tail_right, end_right)),
+        )
+        for i, j in pairs:
+            left = before[i] if i is not None else None
+            right = after[j] if j is not None else None
+            eof_left = i is not None and i + 1 == no_newline[0]
+            eof_right = j is not None and j + 1 == no_newline[1]
+            rows.append(left if left == right and eof_left == eof_right else [left, right])
+    return rows
+
+
+def split_sections(rows):
+    """为差异块保留三行上下文；块之间的未修改代码也完整输出。"""
+    ranges = []
+    for index, row in enumerate(rows):
+        if isinstance(row, str):
+            continue
+        start, end = max(0, index - 3), min(len(rows), index + 4)
+        if ranges and start <= ranges[-1][1]:
+            ranges[-1][1] = end
+        else:
+            ranges.append([start, end])
+
+    sections = []
+    cursor = left = right = 0
+    for start, end in ranges:
+        if start > cursor:
+            sections.append({"lines": rows[cursor:start]})
+            left += start - cursor
+            right += start - cursor
+        lines = rows[start:end]
+        count_left = sum(isinstance(row, str) or row[0] is not None for row in lines)
+        count_right = sum(isinstance(row, str) or row[1] is not None for row in lines)
+        header = f"@@ -{left + bool(count_left)},{count_left} +{right + bool(count_right)},{count_right} @@"
+        sections.append({"header": header, "lines": lines})
+        cursor = end
+        left += count_left
+        right += count_right
+    if cursor < len(rows):
+        sections.append({"lines": rows[cursor:]})
+    return sections
+
+
+def prepare_file(repo, file):
+    """组装前端可直接渲染的整文件段落，未改行仅存一份。"""
+    versions = file.pop("_versions")
+    missing = file.pop("_missing")
+    same_blob = file.pop("_same_blob", None)
+    if same_blob:
+        data = git(repo, "cat-file", "blob", same_blob)
+        if b"\0" in data:
+            file["notice"] = " ".join(filter(None, (file.get("notice"), "二进制内容不展示。")))
+        elif data:
+            lines = data.removesuffix(b"\n").decode("utf-8", errors="replace").split("\n")
+            versions = [lines, lines]
+            missing = [not data.endswith(b"\n")] * 2
+    no_newline = [len(lines) if flag else None for lines, flag in zip(versions, missing)]
+    file["noNewline"] = no_newline
+    file["sections"] = split_sections(align_rows(versions, no_newline))
+    return file
 
 
 def collect(repo, base, target):
@@ -115,15 +229,16 @@ def collect(repo, base, target):
                 if path not in files:
                     files[path] = item
                     continue
-                # 暂存区删除、工作区重建同路径时保留两段差异，但树中只列一次。
+                # 暂存区删除、工作区重建同路径时，将两份内容作为同一个文件比较。
                 current = files[path]
                 current["status"] = "M"
-                current["hunks"].extend(item["hunks"])
+                current["_versions"][1] = item["_versions"][1]
+                current["_missing"][1] = item["_missing"][1]
                 current["notice"] = " ".join(filter(None, (
-                    "暂存区删除了该路径，工作区存在同名未跟踪文件；分别展示删除与新增。",
+                    "暂存区删除了该路径，工作区存在同名未跟踪文件。",
                     current.get("notice"), item.get("notice"),
                 )))
-    return {"left": left, "right": right, "files": [files[path] for path in sorted(files)]}
+    return {"left": left, "right": right, "files": [prepare_file(root, files[path]) for path in sorted(files)]}
 
 
 def apply_notes(report, notes):
@@ -145,7 +260,8 @@ def apply_notes(report, notes):
         hunks = entry.get("hunks", {})
         if not isinstance(hunks, dict):
             raise ValueError(f"{path!r} 的 hunks 必须是以差异块序号为键的 JSON 对象")
-        valid = {str(index): hunk for index, hunk in enumerate(file["hunks"], 1)}
+        changed = (section for section in file["sections"] if "header" in section)
+        valid = {str(index): section for index, section in enumerate(changed, 1)}
         for number, note in hunks.items():
             if number not in valid or not isinstance(note, str) or not note.strip():
                 raise ValueError(f"{path!r} 第 {number} 块不存在或备注不是非空文本")
@@ -181,8 +297,9 @@ def main():
             text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
         else:
             report = json.loads(args.data.read_text(encoding="utf-8"))
-            if not isinstance(report, dict) or not isinstance(report.get("files"), list):
-                raise ValueError("请提供由 collect 生成的差异 JSON")
+            if (not isinstance(report, dict) or not isinstance(report.get("files"), list)
+                    or any(not isinstance(file, dict) or "sections" not in file for file in report["files"])):
+                raise ValueError("请用 collect 重新采集包含完整文件的差异 JSON")
             if args.notes:
                 apply_notes(report, json.loads(args.notes.read_text(encoding="utf-8")))
             template = TEMPLATE.read_text(encoding="utf-8")

@@ -220,8 +220,10 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
     fix_round = 0
     consecutive_request_changes = 0
 
-    # 若从已创建 PR 的 paused 状态恢复（用户已调整 goal.md），先按最新目标文档执行一次修复再重审
-    if was_paused and pr_number:
+    # 若从已创建 PR 的 paused 状态恢复（用户已调整 goal.md），先按最新目标文档执行一次修复再重审；
+    # 若上次是因为审稿/管理员 CLI 工具故障暂停，则跳过修复直接重审
+    is_cli_error_pause = any("CLI (" in r and "执行失败" in r for r in prev_pause_reasons)
+    if was_paused and pr_number and not is_cli_error_pause:
         fix_round += 1
         _set_stage(repo_root, slug, "fixing", "fix", fix_cfg, "根据更新后的 goal.md 执行恢复修复")
         resume_prompt = (
@@ -256,7 +258,15 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
             f"目标文档：\n{goal_text}\n\n"
             f"变更 Diff：\n{diff_text}"
         )
-        _, rev_out = runners.run_role("review", review_cfg, worktree, review_prompt, readonly=True)
+        rc_rev, rev_out = runners.run_role("review", review_cfg, worktree, review_prompt, readonly=True)
+        if rc_rev != 0:
+            return _pause_with_reasons(
+                repo_root,
+                slug,
+                review_cfg,
+                [f"审稿 CLI ({review_cfg.get('cli')}) 执行失败 (exit={rc_rev}): {rev_out[:300]}"],
+                supervisor_count,
+            )
         verdict = _parse_verdict(rev_out)
 
         review_file = worktree / "docs" / "goals" / slug / "review.md"

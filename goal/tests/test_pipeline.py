@@ -78,6 +78,17 @@ elif scenario == "resume_from_paused_with_pr":
         print("按更新后 goal.md 修复完成")
     elif role == "review":
         print("VERDICT: APPROVE")
+
+elif scenario == "review_cli_error":
+    if role == "dev":
+        (cwd / "app.txt").write_text("v1\n", encoding="utf-8")
+        print("dev ok")
+    elif role == "review":
+        print("Error: --print took \"--mode\" as its prompt")
+        raise SystemExit(1)
+    elif role == "fix":
+        hit("fix")
+        print("should not reach fix")
 """
 
 
@@ -192,6 +203,19 @@ class TestPipelineEndToEnd(unittest.TestCase):
         self.assertEqual((repo / "app.txt").read_text(encoding="utf-8"), "resumed-after-goal-update\n")
         state = registry.load_run_state(repo, "demo-resume")
         self.assertEqual(state["status"], "archived")
+
+    def test_review_cli_error_pauses_without_triggering_fix(self) -> None:
+        os.environ["GOAL_TEST_SCENARIO"] = "review_cli_error"
+        repo = self._init_repo_with_goal("demo-rev-err")
+        rc = pipeline.run_pipeline(repo, "demo-rev-err")
+        self.assertEqual(rc, 2)
+        state = registry.load_run_state(repo, "demo-rev-err")
+        self.assertEqual(state["status"], "paused")
+        self.assertIn("审稿 CLI", state["pause_reasons"][0])
+        self.assertIn("执行失败", state["pause_reasons"][0])
+        self.assertFalse((self.marker_dir / "fix.count").exists())
+        wt = Path(state["worktree_path"])
+        self.assertFalse((wt / "docs" / "goals" / "demo-rev-err" / "review.md").exists())
 
 
 if __name__ == "__main__":

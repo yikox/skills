@@ -94,7 +94,7 @@ def build_bottom_lines(rec: registry.GoalRecord, width: int) -> list[tuple[str, 
         for idx, reason in enumerate(rec.pause_reasons, 1):
             for line in wrap_text(f"  {idx}. {reason}", safe_w):
                 lines.append((line, "paused"))
-    for ev in rec.events:
+    for ev in reversed(rec.events):
         ev_text = f"{ev.get('ts', '--:--')} [{ev.get('role', '-')}] {ev.get('message', '')}"
         for line in wrap_text(ev_text, safe_w):
             lines.append((line, ""))
@@ -286,7 +286,7 @@ def _draw_screen(
         avail_ev = max(0, bot_h - 1)
         max_log_scroll = max(0, len(bottom_lines) - avail_ev)
         if log_scroll is None:
-            cur_log_scroll = 0 if (rec.status == "paused" and rec.pause_reasons) else max_log_scroll
+            cur_log_scroll = 0
         else:
             cur_log_scroll = max(0, min(log_scroll, max_log_scroll))
 

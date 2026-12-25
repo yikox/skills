@@ -59,6 +59,27 @@ class TestTuiHelpers(unittest.TestCase):
         self.assertGreaterEqual(len(lines), 4)
         self.assertEqual(lines[0][1], "paused")
 
+    def test_build_bottom_lines_orders_newest_event_first(self) -> None:
+        rec = registry.GoalRecord(
+            Path("/tmp/a"),
+            "a",
+            "s1",
+            "t1",
+            "main",
+            "",
+            Path("/tmp/goal.md"),
+            "",
+            False,
+            status="running",
+            events=[
+                {"ts": "17:20", "role": "dev", "message": "旧动态"},
+                {"ts": "21:50", "role": "review", "message": "最新动态"},
+            ],
+        )
+        lines = tui.build_bottom_lines(rec, 60)
+        self.assertIn("21:50 [review] 最新动态", lines[0][0])
+        self.assertIn("17:20 [dev] 旧动态", lines[1][0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,11 +25,18 @@
 | `svg-technical-diagrams` | 绘制技术笔记的可编辑 SVG 示意图，导出 PNG 并验收正文可读性 |
 | `with-doc` | 为单次任务维护一份人读的工作记录 |
 | `show-me` | 按真实执行顺序讲解仓库中的一个逻辑实现 |
+| `learn-harness` | 把难知识真正讲懂（探测→规划→一步一检），或按同一套理论组织技术文档、分享与 onboarding |
 | `using-cursor-cli` | 低带宽调度本地 Cursor Agent CLI 做分析、规划、结构化自动化或隔离代码修改 |
 | `using-claude-cli` | 低带宽调度本地 Claude Code CLI 做分析、规划、结构化自动化或隔离代码修改 |
 | `using-codex-cli` | 低带宽调度本地 Codex CLI 做分析、规划、结构化自动化或隔离代码修改 |
+| `goal-discuss` | 以领域专业从业者视角辅助讨论需求，对齐产品最终形态与交付验收方式 |
+| `goal-spec` | 将讨论定稿落盘为 `docs/goals/<slug>/goal.md`，只描述最终形态与交付验收标准 |
+| `goal-run` | 从 `goal.md` 开始全自动脱手执行：开发、交付态验收、提 PR、审核修复循环、合并与归档 |
+| `goal-review` | 对 goal 分支或 PR 进行六维度规范审核，输出 `review.md` 与 PR 评论 |
+| `goal-fix` | 自动消化审核意见，分诊修复问题、补齐测试并复跑交付态验收 |
+| `goal-archive` | 在 PR 合并或中止后归档文档、回写摘要并清理分支与 worktree |
 
-大多数 skill 由 agent 按 `description` 自行判断是否加载;`code-review` 仅在显式调用时加载；三个 CLI 调度 skill 也只在显式调用 `$using-*-cli` 或明确点名对应 CLI 时加载。
+大多数 skill 由 agent 按 `description` 自行判断是否加载;`code-review` 仅在显式调用时加载；三个 CLI 调度 skill 也只在显式调用 `$using-*-cli` 或明确点名对应 CLI 时加载。`goal-*` 是一套配套的需求到归档脱手流水线（`goal-discuss` → `goal-spec` → `goal-run` 串联 `goal-review` / `goal-fix` / `goal-archive`）。
 
 ## 仓库结构
 

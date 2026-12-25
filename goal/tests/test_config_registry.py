@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 GOAL_ROOT = Path(__file__).resolve().parent.parent
 if str(GOAL_ROOT) not in sys.path:
@@ -74,8 +75,11 @@ class TestConfigAndRegistry(unittest.TestCase):
         self.assertEqual(rc_show, 0)
 
     def test_agy_runner_command_assembly(self) -> None:
-        fake_res = subprocess.CompletedProcess(args=[], returncode=0, stdout="VERDICT: APPROVE\n", stderr="")
-        with patch("subprocess.run", return_value=fake_res) as mock_run:
+        fake_proc = MagicMock()
+        fake_proc.__enter__.return_value = fake_proc
+        fake_proc.stdout = io.StringIO("VERDICT: APPROVE\n")
+        fake_proc.wait.return_value = 0
+        with patch("subprocess.Popen", return_value=fake_proc) as mock_popen:
             rc, out = runners.run_role(
                 "review",
                 {"cli": "agy", "model": "gemini-4-neon-high", "args": []},
@@ -85,11 +89,13 @@ class TestConfigAndRegistry(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             self.assertEqual(out, "VERDICT: APPROVE")
-            cmd = mock_run.call_args[0][0]
+            cmd = mock_popen.call_args[0][0]
             self.assertEqual(
                 cmd,
                 ["agy", "--print", "--mode", "plan", "--output-format", "text", "--model", "gemini-4-neon-high", "review prompt"],
             )
+            self.assertEqual(mock_popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
+            self.assertEqual(mock_popen.call_args.kwargs["stderr"], subprocess.STDOUT)
 
         with patch("subprocess.run", return_value=subprocess.CompletedProcess(args=[], returncode=0)) as mock_btw:
             rc_btw = runners.run_interactive_btw(
@@ -100,6 +106,19 @@ class TestConfigAndRegistry(unittest.TestCase):
             self.assertEqual(rc_btw, 0)
             btw_cmd = mock_btw.call_args[0][0]
             self.assertEqual(btw_cmd[:4], ["agy", "--model", "gemini-4-neon-high", "-i"])
+
+    def test_streaming_forwards_output_and_isolates_stdin(self) -> None:
+        buf = io.StringIO()
+        with patch.dict(os.environ, {"GOAL_QUIET_STREAM": "0"}), patch.object(sys, "stdout", buf):
+            rc, out = runners._run_streaming(
+                ["python3", "-c", "import sys; print('line-1', flush=True); print('line-2', file=sys.stderr, flush=True)"],
+                self.root,
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn("line-1", out)
+        self.assertIn("line-2", out)
+        self.assertIn("line-1", buf.getvalue())
+        self.assertIn("line-2", buf.getvalue())
 
 
 if __name__ == "__main__":

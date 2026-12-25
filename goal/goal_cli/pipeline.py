@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -70,6 +71,11 @@ def _set_stage(
         updates.update(extra_state)
     registry.save_run_state(repo_root, slug, updates)
     registry.append_event(repo_root, slug, role, message, cli=cli, model=model)
+    if os.environ.get("GOAL_QUIET_STREAM") != "1":
+        now = datetime.now().strftime("%H:%M")
+        model_part = f"/{model}" if model else ""
+        cli_part = f"{cli}{model_part}" if cli else "-"
+        print(f"\n=== [{now}] [{role} · {cli_part}] {message} ===", flush=True)
 
 
 def _pause_with_reasons(

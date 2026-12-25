@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import shutil
@@ -42,9 +43,12 @@ def start_detached_session(
 ) -> None:
     """在后台创建独立 tmux 会话执行命令；退出后保持窗口可见便于排障。"""
     ensure_tmux_available()
-    cmd_str = " ".join(shlex.quote(part) for part in command)
+    merged_env = {k: v for k, v in os.environ.items() if k.startswith("GOAL_")}
     if env_overrides:
-        exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in env_overrides.items())
+        merged_env.update(env_overrides)
+    cmd_str = " ".join(shlex.quote(part) for part in command)
+    if merged_env:
+        exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in merged_env.items())
         cmd_str = f"env {exports} {cmd_str}"
     shell_cmd = f"{cmd_str}; echo ''; echo '[goal] 会话已结束，按 Ctrl-b d 脱离或输入 exit 关闭'; exec ${{SHELL:-/bin/zsh}}"
     res = subprocess.run(

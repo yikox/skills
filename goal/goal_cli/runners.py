@@ -4,9 +4,38 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+
+def _run_streaming(
+    cmd: list[str],
+    cwd: Path,
+    env: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    """流式执行子进程：隔离 stdin 并实时将 stdout/stderr 转发到当前终端。"""
+    quiet = os.environ.get("GOAL_QUIET_STREAM") == "1"
+    chunks: list[str] = []
+    with subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    ) as proc:
+        if proc.stdout is not None:
+            for line in proc.stdout:
+                chunks.append(line)
+                if not quiet:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+        rc = proc.wait()
+    return (rc, "".join(chunks).strip())
 
 
 def _run_mock(role: str, cwd: Path, prompt: str, readonly: bool) -> tuple[int, str]:
@@ -25,17 +54,7 @@ def _run_mock(role: str, cwd: Path, prompt: str, readonly: bool) -> tuple[int, s
         env["GOAL_MOCK_CWD"] = str(cwd)
         env["GOAL_MOCK_PROMPT_FILE"] = prompt_path
         env["GOAL_MOCK_READONLY"] = "1" if readonly else "0"
-        res = subprocess.run(
-            ["python3", script],
-            cwd=str(cwd),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            check=False,
-        )
-        output = res.stdout.strip() or res.stderr.strip()
-        return (res.returncode, output)
+        return _run_streaming(["python3", script], cwd, env=env)
     finally:
         Path(prompt_path).unlink(missing_ok=True)
 
@@ -65,10 +84,10 @@ def run_role(
                 cmd.extend(["-m", model])
             cmd.extend(extra_args)
             cmd.append(prompt)
-            res = subprocess.run(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+            rc, streamed = _run_streaming(cmd, cwd)
             last_msg = out_path.read_text(encoding="utf-8").strip() if out_path.is_file() else ""
-            output = last_msg or res.stdout.strip() or res.stderr.strip()
-            return (res.returncode, output)
+            output = last_msg or streamed
+            return (rc, output)
         finally:
             out_path.unlink(missing_ok=True)
 
@@ -88,9 +107,7 @@ def run_role(
             cmd.extend(["--model", model])
         cmd.extend(extra_args)
         cmd.append(prompt)
-        res = subprocess.run(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
-        output = res.stdout.strip() or res.stderr.strip()
-        return (res.returncode, output)
+        return _run_streaming(cmd, cwd)
 
     if cli == "cursor":
         cmd = ["cursor", "agent", "--print"]
@@ -98,9 +115,7 @@ def run_role(
             cmd.extend(["--model", model])
         cmd.extend(extra_args)
         cmd.append(prompt)
-        res = subprocess.run(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
-        output = res.stdout.strip() or res.stderr.strip()
-        return (res.returncode, output)
+        return _run_streaming(cmd, cwd)
 
     if cli in ("agy", "antigravity"):
         mode = "plan" if readonly else "accept-edits"
@@ -109,9 +124,7 @@ def run_role(
             cmd.extend(["--model", model])
         cmd.extend(extra_args)
         cmd.append(prompt)
-        res = subprocess.run(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
-        output = res.stdout.strip() or res.stderr.strip()
-        return (res.returncode, output)
+        return _run_streaming(cmd, cwd)
 
     raise ValueError(f"不支持的 CLI 类型: {cli}")
 

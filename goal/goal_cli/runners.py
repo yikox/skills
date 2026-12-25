@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +38,104 @@ def _run_streaming(
                     sys.stdout.flush()
         rc = proc.wait()
     return (rc, "".join(chunks).strip())
+
+
+def _format_tool_summary(params: dict[str, Any]) -> str:
+    """提取工具参数中的关键可读信息。"""
+    for key in ("toolSummary", "CommandLine", "Path", "Query", "Pattern"):
+        val = params.get(key)
+        if isinstance(val, str) and val.strip():
+            text = val.strip().replace("\n", " ")
+            return text[:97] + "..." if len(text) > 100 else text
+    return ""
+
+
+def _emit_stream_text(text: str, quiet: bool) -> None:
+    if not quiet:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+
+def _run_streaming_agy(cmd: list[str], cwd: Path) -> tuple[int, str]:
+    """解析 agy stream-json NDJSON 事件流，实时打印工具调用与增量回复。"""
+    quiet = os.environ.get("GOAL_QUIET_STREAM") == "1"
+    final_response = ""
+    delta_chunks: list[str] = []
+    raw_lines: list[str] = []
+    in_delta = False
+
+    with subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    ) as proc:
+        if proc.stdout is not None:
+            for raw_line in proc.stdout:
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
+                try:
+                    evt = json.loads(stripped)
+                except json.JSONDecodeError:
+                    raw_lines.append(stripped)
+                    if in_delta:
+                        _emit_stream_text("\n", quiet)
+                        in_delta = False
+                    _emit_stream_text(raw_line, quiet)
+                    continue
+
+                if not isinstance(evt, dict):
+                    continue
+                now = datetime.now().strftime("%H:%M:%S")
+                etype = evt.get("event")
+
+                if etype == "init":
+                    model = evt.get("init", {}).get("model", "")
+                    _emit_stream_text(f"[{now}] [agy] 会话已启动 (model={model})\n", quiet)
+                elif etype == "step_update":
+                    su = evt.get("step_update", {})
+                    stype = su.get("step_type")
+                    state = su.get("state")
+                    if stype == "tool":
+                        tname = su.get("tool_name") or su.get("tool_info", {}).get("name", "tool")
+                        if state == "ACTIVE":
+                            if in_delta:
+                                _emit_stream_text("\n", quiet)
+                                in_delta = False
+                            params = su.get("tool_info", {}).get("parameters", {})
+                            summary = _format_tool_summary(params) if isinstance(params, dict) else ""
+                            detail = f" ({summary})" if summary else ""
+                            _emit_stream_text(f"[{now}] ▶ 工具: {tname}{detail}\n", quiet)
+                        elif state == "DONE":
+                            dur = su.get("duration_seconds")
+                            dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
+                            _emit_stream_text(f"[{now}] ✓ 完成: {tname}{dur_str}\n", quiet)
+                    elif stype == "agent_response":
+                        delta = su.get("text_delta")
+                        if isinstance(delta, str) and delta:
+                            delta_chunks.append(delta)
+                            _emit_stream_text(delta, quiet)
+                            in_delta = not delta.endswith("\n")
+                elif etype == "result":
+                    res_obj = evt.get("result", {})
+                    if isinstance(res_obj.get("response"), str):
+                        final_response = res_obj["response"].strip()
+                    if in_delta:
+                        _emit_stream_text("\n", quiet)
+                        in_delta = False
+                    status = res_obj.get("status", "")
+                    dur = res_obj.get("duration_seconds")
+                    dur_str = f", 耗时 {dur:.1f}s" if isinstance(dur, (int, float)) else ""
+                    _emit_stream_text(f"[{now}] [agy] 本轮结束 (status={status}{dur_str})\n", quiet)
+
+        rc = proc.wait()
+
+    output = final_response or "".join(delta_chunks).strip() or "\n".join(raw_lines).strip()
+    return (rc, output)
 
 
 def _run_mock(role: str, cwd: Path, prompt: str, readonly: bool) -> tuple[int, str]:
@@ -128,12 +228,12 @@ def run_role(
             "auto",
             "--dangerously-skip-permissions",
             "--output-format",
-            "text",
+            "stream-json",
         ]
         if model:
             cmd.extend(["--model", model])
         cmd.extend(extra_args)
-        return _run_streaming(cmd, cwd)
+        return _run_streaming_agy(cmd, cwd)
 
     raise ValueError(f"不支持的 CLI 类型: {cli}")
 

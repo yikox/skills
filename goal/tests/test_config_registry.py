@@ -75,11 +75,19 @@ class TestConfigAndRegistry(unittest.TestCase):
         self.assertEqual(rc_show, 0)
 
     def test_agy_runner_command_assembly(self) -> None:
+        ndjson = "\n".join([
+            '{"event":"init","init":{"model":"gemini-4-neon-high"}}',
+            '{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"read_file","tool_info":{"parameters":{"Path":"/tmp/a.py"}}}}',
+            '{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"read_file","duration_seconds":0.5}}',
+            '{"event":"step_update","step_update":{"step_type":"agent_response","state":"ACTIVE","text_delta":"VERDICT: APPROVE\\n"}}',
+            '{"event":"result","result":{"status":"SUCCESS","response":"VERDICT: APPROVE\\n","duration_seconds":1.2}}',
+        ]) + "\n"
         fake_proc = MagicMock()
         fake_proc.__enter__.return_value = fake_proc
-        fake_proc.stdout = io.StringIO("VERDICT: APPROVE\n")
+        fake_proc.stdout = io.StringIO(ndjson)
         fake_proc.wait.return_value = 0
-        with patch("subprocess.Popen", return_value=fake_proc) as mock_popen:
+        buf = io.StringIO()
+        with patch.dict(os.environ, {"GOAL_QUIET_STREAM": "0"}), patch.object(sys, "stdout", buf), patch("subprocess.Popen", return_value=fake_proc) as mock_popen:
             rc, out = runners.run_role(
                 "review",
                 {"cli": "agy", "model": "gemini-4-neon-high", "args": []},
@@ -99,13 +107,16 @@ class TestConfigAndRegistry(unittest.TestCase):
                     "auto",
                     "--dangerously-skip-permissions",
                     "--output-format",
-                    "text",
+                    "stream-json",
                     "--model",
                     "gemini-4-neon-high",
                 ],
             )
             self.assertEqual(mock_popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(mock_popen.call_args.kwargs["stderr"], subprocess.STDOUT)
+            streamed_text = buf.getvalue()
+            self.assertIn("▶ 工具: read_file (/tmp/a.py)", streamed_text)
+            self.assertIn("VERDICT: APPROVE", streamed_text)
 
         with patch("subprocess.run", return_value=subprocess.CompletedProcess(args=[], returncode=0)) as mock_btw:
             rc_btw = runners.run_interactive_btw(

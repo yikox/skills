@@ -15,7 +15,7 @@ GOAL_ROOT = Path(__file__).resolve().parent.parent
 if str(GOAL_ROOT) not in sys.path:
     sys.path.insert(0, str(GOAL_ROOT))
 
-from goal_cli import config, main, registry, runners  # noqa: E402
+from goal_cli import config, git_ops, main, registry, runners  # noqa: E402
 
 
 class TestConfigAndRegistry(unittest.TestCase):
@@ -142,6 +142,34 @@ class TestConfigAndRegistry(unittest.TestCase):
         self.assertIn("line-2", out)
         self.assertIn("line-1", buf.getvalue())
         self.assertIn("line-2", buf.getvalue())
+
+    def test_merge_pr_skips_delete_branch_and_handles_already_merged(self) -> None:
+        repo = self.root / "repo"
+        wt = self.root / "wt"
+        repo.mkdir()
+        wt.mkdir()
+        with patch("goal_cli.git_ops.use_github_pr", return_value=True), patch(
+            "goal_cli.git_ops.sync_base_branch"
+        ), patch("goal_cli.git_ops.get_head_short_sha", return_value="abc1234"):
+            # 1. 已合并场景应幂等直接返回 mergeCommit
+            with patch(
+                "subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout='{"state":"MERGED","mergeCommit":{"oid":"deadbeef123"}}', stderr=""
+                ),
+            ) as mock_view:
+                sha = git_ops.merge_pr(wt, repo, "main", "goal/demo", "1")
+                self.assertEqual(sha, "deadbee")
+                self.assertEqual(mock_view.call_count, 1)
+
+            # 2. 未合并场景应从 repo_root 执行 gh pr merge --squash（不带 --delete-branch）
+            with patch("goal_cli.git_ops.get_pr_merge_commit", return_value=None), patch(
+                "subprocess.run", return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+            ) as mock_merge:
+                sha2 = git_ops.merge_pr(wt, repo, "main", "goal/demo", "1")
+                self.assertEqual(sha2, "abc1234")
+                self.assertEqual(mock_merge.call_args[0][0], ["gh", "pr", "merge", "1", "--squash"])
+                self.assertEqual(mock_merge.call_args.kwargs["cwd"], str(repo))
 
 
 if __name__ == "__main__":

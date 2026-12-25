@@ -171,6 +171,30 @@ def comment_pr(cwd: Path, pr_ref: str, body: str) -> None:
     )
 
 
+def get_pr_merge_commit(cwd: Path, pr_ref: str) -> str | None:
+    """若 PR 在远端已合并，返回其合并 commit 短 SHA，否则返回 None。"""
+    if not use_github_pr(cwd) or not pr_ref or pr_ref == "LOCAL":
+        return None
+    res = subprocess.run(
+        ["gh", "pr", "view", pr_ref, "--json", "state,mergeCommit"],
+        cwd=str(cwd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    try:
+        data = json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return None
+    if data.get("state") != "MERGED":
+        return None
+    oid = (data.get("mergeCommit") or {}).get("oid") or ""
+    return str(oid)[:7] or "merged"
+
+
 def merge_pr(
     worktree: Path,
     repo_root: Path,
@@ -179,10 +203,14 @@ def merge_pr(
     pr_ref: str,
 ) -> str:
     """合并 PR（GitHub 走 gh pr merge --squash；本地环境直接快进/压缩合并到 base_branch），返回合并 commit SHA。"""
-    if use_github_pr(worktree) and pr_ref and pr_ref != "LOCAL":
+    if use_github_pr(repo_root) and pr_ref and pr_ref != "LOCAL":
+        already_merged = get_pr_merge_commit(repo_root, pr_ref)
+        if already_merged:
+            sync_base_branch(repo_root, base_branch)
+            return already_merged
         res = subprocess.run(
-            ["gh", "pr", "merge", pr_ref, "--squash", "--delete-branch"],
-            cwd=str(worktree),
+            ["gh", "pr", "merge", pr_ref, "--squash"],
+            cwd=str(repo_root),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

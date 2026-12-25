@@ -219,11 +219,12 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
     review_round = int(prev_state.get("review_round") or 0)
     fix_round = int(prev_state.get("fix_round") or 0)
     consecutive_request_changes = 0
+    already_merged_sha = git_ops.get_pr_merge_commit(repo_root, pr_number) if pr_number else None
 
     # 若从已创建 PR 的 paused 状态恢复（用户已调整 goal.md），先按最新目标文档执行一次修复再重审；
     # 若上次是因为审稿/管理员 CLI 工具故障暂停，则跳过修复直接重审
     is_cli_error_pause = any("CLI (" in r and "执行失败" in r for r in prev_pause_reasons)
-    if was_paused and pr_number and not is_cli_error_pause:
+    if not already_merged_sha and was_paused and pr_number and not is_cli_error_pause:
         fix_round += 1
         _set_stage(
             repo_root,
@@ -253,7 +254,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
         git_ops.push_branch(worktree, branch)
         git_ops.comment_pr(worktree, pr_number, f"已按更新后的 goal.md 完成恢复修复（{fix_sha or 'clean'}）。")
 
-    while True:
+    while not already_merged_sha:
         review_round += 1
         _set_stage(
             repo_root,
@@ -378,7 +379,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
         git_ops.comment_pr(worktree, pr_number, f"第 {fix_round} 轮修复已推送（{fix_sha or 'clean'}）：\n\n{fix_out[:1500]}")
 
     # 3. 自动合并 PR 与归档
-    merged_sha = git_ops.merge_pr(worktree, repo_root, base_branch, branch, pr_number)
+    merged_sha = already_merged_sha or git_ops.merge_pr(worktree, repo_root, base_branch, branch, pr_number)
     arch_dir = git_ops.archive_goal(
         repo_root=repo_root,
         slug=slug,

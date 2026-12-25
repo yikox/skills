@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 GOAL_ROOT = Path(__file__).resolve().parent.parent
 if str(GOAL_ROOT) not in sys.path:
     sys.path.insert(0, str(GOAL_ROOT))
 
-from goal_cli import config, main, registry  # noqa: E402
+from goal_cli import config, main, registry, runners  # noqa: E402
 
 
 class TestConfigAndRegistry(unittest.TestCase):
@@ -70,6 +72,34 @@ class TestConfigAndRegistry(unittest.TestCase):
         self.assertEqual(rc, 0)
         rc_show = main.main(["config", "show"])
         self.assertEqual(rc_show, 0)
+
+    def test_agy_runner_command_assembly(self) -> None:
+        fake_res = subprocess.CompletedProcess(args=[], returncode=0, stdout="VERDICT: APPROVE\n", stderr="")
+        with patch("subprocess.run", return_value=fake_res) as mock_run:
+            rc, out = runners.run_role(
+                "review",
+                {"cli": "agy", "model": "gemini-4-neon-high", "args": []},
+                self.root,
+                "review prompt",
+                readonly=True,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(out, "VERDICT: APPROVE")
+            cmd = mock_run.call_args[0][0]
+            self.assertEqual(
+                cmd,
+                ["agy", "--print", "--mode", "plan", "--output-format", "text", "--model", "gemini-4-neon-high", "review prompt"],
+            )
+
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess(args=[], returncode=0)) as mock_btw:
+            rc_btw = runners.run_interactive_btw(
+                self.root,
+                self.root / "goal.md",
+                {"cli": "antigravity", "model": "gemini-4-neon-high", "args": []},
+            )
+            self.assertEqual(rc_btw, 0)
+            btw_cmd = mock_btw.call_args[0][0]
+            self.assertEqual(btw_cmd[:4], ["agy", "--model", "gemini-4-neon-high", "-i"])
 
 
 if __name__ == "__main__":

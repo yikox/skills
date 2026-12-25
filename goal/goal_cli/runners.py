@@ -102,6 +102,17 @@ def run_role(
         output = res.stdout.strip() or res.stderr.strip()
         return (res.returncode, output)
 
+    if cli in ("agy", "antigravity"):
+        mode = "plan" if readonly else "accept-edits"
+        cmd = ["agy", "--print", "--mode", mode, "--output-format", "text"]
+        if model:
+            cmd.extend(["--model", model])
+        cmd.extend(extra_args)
+        cmd.append(prompt)
+        res = subprocess.run(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+        output = res.stdout.strip() or res.stderr.strip()
+        return (res.returncode, output)
+
     raise ValueError(f"不支持的 CLI 类型: {cli}")
 
 
@@ -134,6 +145,14 @@ def run_interactive_btw(repo_path: Path, goal_path: Path, role_cfg: dict[str, An
             cmd.extend(["--model", model])
         cmd.extend(extra_args)
         cmd.append(context_prompt)
+        return subprocess.run(cmd, cwd=str(repo_path), check=False).returncode
+
+    if cli in ("agy", "antigravity"):
+        cmd = ["agy"]
+        if model:
+            cmd.extend(["--model", model])
+        cmd.extend(extra_args)
+        cmd.extend(["-i", context_prompt])
         return subprocess.run(cmd, cwd=str(repo_path), check=False).returncode
 
     raise ValueError(f"不支持的交互式 CLI 类型: {cli}")

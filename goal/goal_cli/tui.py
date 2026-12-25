@@ -78,6 +78,8 @@ def wrap_text(text: str, max_w: int) -> list[str]:
 
 
 FOCUS_ORDER = ("list", "doc", "log")
+VIEW_MODES = ("all", "active", "archived")
+VIEW_LABELS = {"all": "全部视图", "active": "活跃视图", "archived": "归档视图"}
 
 
 def next_focus(current: str) -> str:
@@ -88,6 +90,14 @@ def next_focus(current: str) -> str:
     return FOCUS_ORDER[(idx + 1) % len(FOCUS_ORDER)]
 
 
+def next_view_mode(current: str) -> str:
+    """在全部、活跃、归档三种视图间循环切换。"""
+    if current not in VIEW_MODES:
+        return VIEW_MODES[0]
+    idx = VIEW_MODES.index(current)
+    return VIEW_MODES[(idx + 1) % len(VIEW_MODES)]
+
+
 def compute_summary_counts(records: Sequence[registry.GoalRecord]) -> tuple[int, int]:
     """统计本机运行中与暂停待处理目标数。"""
     running = sum(1 for r in records if r.status in ("running", "reviewing", "fixing", "supervising"))
@@ -95,8 +105,25 @@ def compute_summary_counts(records: Sequence[registry.GoalRecord]) -> tuple[int,
     return running, paused
 
 
+def extract_archive_summary(goal_content: str) -> list[str]:
+    """从已归档 goal.md 中提取“## 归档摘要”段落内容。"""
+    lines: list[str] = []
+    in_section = False
+    for raw in goal_content.splitlines():
+        stripped = raw.strip()
+        if stripped == "## 归档摘要":
+            in_section = True
+            continue
+        if in_section:
+            if stripped.startswith("## "):
+                break
+            if stripped:
+                lines.append(stripped)
+    return lines
+
+
 def build_bottom_lines(rec: registry.GoalRecord, width: int) -> list[tuple[str, str]]:
-    """构造右侧下半区的折行内容（完整保留暂停原因与时间线动态）。"""
+    """构造右侧下半区的折行内容（置顶展示暂停原因或归档交付成果摘要，以及倒序动态）。"""
     safe_w = max(12, width)
     lines: list[tuple[str, str]] = []
     if rec.status == "paused" and rec.pause_reasons:
@@ -105,6 +132,14 @@ def build_bottom_lines(rec: registry.GoalRecord, width: int) -> list[tuple[str, 
         for idx, reason in enumerate(rec.pause_reasons, 1):
             for line in wrap_text(f"  {idx}. {reason}", safe_w):
                 lines.append((line, "paused"))
+    if rec.is_archived:
+        summary_lines = extract_archive_summary(rec.goal_content)
+        if summary_lines:
+            for line in wrap_text("✅ 交付成果摘要：", safe_w):
+                lines.append((line, "archived"))
+            for item in summary_lines:
+                for line in wrap_text(f"  {item}", safe_w):
+                    lines.append((line, "archived"))
     for ev in reversed(rec.events):
         ev_text = f"{ev.get('ts', '--:--')} [{ev.get('role', '-')}] {ev.get('message', '')}"
         for line in wrap_text(ev_text, safe_w):
@@ -170,14 +205,14 @@ def _launch_selected(rec: registry.GoalRecord) -> None:
 
 def _dynamic_footer(rec: registry.GoalRecord | None) -> str:
     if rec is None:
-        return "[Tab] 切焦点  [v] 活跃/归档  [q] 退出"
+        return "[Tab] 切焦点  [v] 全部/活跃/归档  [q] 退出"
     if rec.status == "idle":
-        return "[r] 启动执行  [b] btw 进项目聊  [Tab] 切焦点  [v] 活跃/归档  [q] 退出"
+        return "[r] 启动执行  [b] btw 进项目聊  [Tab] 切焦点  [v] 全部/活跃/归档  [q] 退出"
     if rec.status == "paused":
-        return "[r] 继续执行  [Enter] 进 tmux 现场  [b] btw 进项目聊  [Tab] 切焦点  [v] 活跃/归档  [q] 退出"
+        return "[r] 继续执行  [Enter] 进 tmux 现场  [b] btw 进项目聊  [Tab] 切焦点  [v] 全部/活跃/归档  [q] 退出"
     if rec.status == "archived":
-        return "[b] btw 进项目聊  [Tab] 切焦点  [v] 活跃/归档  [q] 退出"
-    return "[Enter] 进 tmux 现场  [b] btw 进项目聊  [Tab] 切焦点  [v] 活跃/归档  [q] 退出"
+        return "[b] btw 进项目聊  [Tab] 切焦点  [v] 全部/活跃/归档  [q] 退出"
+    return "[Enter] 进 tmux 现场  [b] btw 进项目聊  [Tab] 切焦点  [v] 全部/活跃/归档  [q] 退出"
 
 
 def _draw_screen(
@@ -188,7 +223,7 @@ def _draw_screen(
     doc_scroll: int,
     log_scroll: int | None,
     focus: str,
-    show_archived: bool,
+    view_mode: str,
     flash_msg: str,
 ) -> tuple[int, int, tuple[int, int, int, int, int]]:
     stdscr.erase()
@@ -198,12 +233,13 @@ def _draw_screen(
         stdscr.refresh()
         return (0, 0, (0, 0, 0, 0, 0))
 
-    all_active = registry.discover_all_goals(include_archived=False)
-    run_cnt, pause_cnt = compute_summary_counts(all_active)
-    view_label = "归档视图" if show_archived else "活跃视图"
+    all_goals = registry.discover_all_goals(include_archived=True)
+    run_cnt, pause_cnt = compute_summary_counts(all_goals)
+    arch_cnt = sum(1 for r in all_goals if r.is_archived)
+    view_label = VIEW_LABELS.get(view_mode, "全部视图")
 
     # 顶栏
-    header = f" goal ── 本机总览 ── 运行中: {run_cnt}  暂停待处理: {pause_cnt}  [{view_label}] "
+    header = f" goal ── 本机总览 ── 运行中: {run_cnt}  暂停: {pause_cnt}  已完成: {arch_cnt}  [{view_label}] "
     _safe_addstr(stdscr, 0, 0, header, max_x, attrs.get("header", 0) | curses.A_BOLD)
     stdscr.hline(1, 0, curses.ACS_HLINE, max_x)
 
@@ -313,7 +349,10 @@ def _draw_screen(
             if line_idx >= len(bottom_lines):
                 break
             text_line, style_name = bottom_lines[line_idx]
-            line_attr = (attrs.get("paused", 0) | curses.A_BOLD) if style_name == "paused" else 0
+            if style_name in ("paused", "archived"):
+                line_attr = attrs.get(style_name, 0) | curses.A_BOLD
+            else:
+                line_attr = 0
             _safe_addstr(stdscr, bot_top + 1 + offset, detail_x + 1, text_line, detail_w - 2, line_attr)
 
         stdscr.refresh()
@@ -337,19 +376,24 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
     doc_scroll = 0
     log_scroll: int | None = None
     focus = "list"
-    show_archived = False
+    view_mode = "all"
     flash_msg = ""
 
     while True:
-        all_records = registry.discover_all_goals(cwd=cwd, include_archived=show_archived)
-        records = [r for r in all_records if r.is_archived] if show_archived else [r for r in all_records if not r.is_archived]
+        all_records = registry.discover_all_goals(cwd=cwd, include_archived=(view_mode != "active"))
+        if view_mode == "active":
+            records = [r for r in all_records if not r.is_archived]
+        elif view_mode == "archived":
+            records = [r for r in all_records if r.is_archived]
+        else:
+            records = all_records
         if records:
             selected_idx = max(0, min(selected_idx, len(records) - 1))
         else:
             selected_idx = 0
 
         doc_scroll, cur_log_scroll, layout = _draw_screen(
-            stdscr, attrs, records, selected_idx, doc_scroll, log_scroll, focus, show_archived, flash_msg
+            stdscr, attrs, records, selected_idx, doc_scroll, log_scroll, focus, view_mode, flash_msg
         )
         flash_msg = ""
 
@@ -362,7 +406,7 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
             focus = next_focus(focus)
             continue
         if key in (ord("v"), ord("V")):
-            show_archived = not show_archived
+            view_mode = next_view_mode(view_mode)
             selected_idx = 0
             doc_scroll = 0
             log_scroll = None

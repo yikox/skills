@@ -85,6 +85,33 @@ class TestTuiHelpers(unittest.TestCase):
         self.assertEqual(tui.next_focus("doc"), "log")
         self.assertEqual(tui.next_focus("log"), "list")
 
+    def test_next_view_mode_and_archive_summary(self) -> None:
+        self.assertEqual(tui.next_view_mode("all"), "active")
+        self.assertEqual(tui.next_view_mode("active"), "archived")
+        self.assertEqual(tui.next_view_mode("archived"), "all")
+
+        content = (
+            "# 标题\n\n## 目标概述\nxxx\n\n"
+            "## 归档摘要\n- **最终状态**：已完成\n- **关联 PR**：#1\n"
+        )
+        rec = registry.GoalRecord(
+            Path("/tmp/a"),
+            "a",
+            "s1",
+            "t1",
+            "main",
+            "",
+            Path("/tmp/goal.md"),
+            content,
+            True,
+            status="archived",
+            events=[{"ts": "00:14", "role": "archive", "message": "已归档"}],
+        )
+        lines = tui.build_bottom_lines(rec, 60)
+        self.assertEqual(lines[0][1], "archived")
+        self.assertIn("交付成果摘要", lines[0][0])
+        self.assertIn("关联 PR", "\n".join(text for text, _ in lines))
+
 
 if __name__ == "__main__":
     unittest.main()

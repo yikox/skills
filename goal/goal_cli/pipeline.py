@@ -180,7 +180,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
                 f"并附 `GUIDANCE:` 或 `REASON:`。\n\n目标文档：\n{goal_text}\n\n失败输出：\n{dev_out}"
             )
             rc_sup, sup_out = runners.run_role("supervisor", sup_cfg, worktree, sup_prompt, readonly=True)
-            if rc_sup != 0:
+            if rc_sup != 0 or sup_out.lstrip().startswith("jetski: no output produced"):
                 return _pause_with_reasons(
                     repo_root,
                     slug,
@@ -259,7 +259,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
             f"变更 Diff：\n{diff_text}"
         )
         rc_rev, rev_out = runners.run_role("review", review_cfg, worktree, review_prompt, readonly=True)
-        if rc_rev != 0:
+        if rc_rev != 0 or rev_out.lstrip().startswith("jetski: no output produced"):
             return _pause_with_reasons(
                 repo_root,
                 slug,
@@ -292,7 +292,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
                 f"目标文档：\n{goal_text}\n\n审稿意见：\n{rev_out}"
             )
             rc_sup, sup_out = runners.run_role("supervisor", sup_cfg, worktree, sup_prompt, readonly=True)
-            if rc_sup != 0:
+            if rc_sup != 0 or sup_out.lstrip().startswith("jetski: no output produced"):
                 return _pause_with_reasons(
                     repo_root,
                     slug,

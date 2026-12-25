@@ -92,7 +92,17 @@ class TestConfigAndRegistry(unittest.TestCase):
             cmd = mock_popen.call_args[0][0]
             self.assertEqual(
                 cmd,
-                ["agy", "--print=review prompt", "--mode", "plan", "--output-format", "text", "--model", "gemini-4-neon-high"],
+                [
+                    "agy",
+                    "--print=【严格只读模式：禁止修改、新建或删除任何文件】\nreview prompt",
+                    "--mode",
+                    "auto",
+                    "--dangerously-skip-permissions",
+                    "--output-format",
+                    "text",
+                    "--model",
+                    "gemini-4-neon-high",
+                ],
             )
             self.assertEqual(mock_popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(mock_popen.call_args.kwargs["stderr"], subprocess.STDOUT)

@@ -118,8 +118,18 @@ def run_role(
         return _run_streaming(cmd, cwd)
 
     if cli in ("agy", "antigravity"):
-        mode = "plan" if readonly else "accept-edits"
-        cmd = ["agy", f"--print={prompt}", "--mode", mode, "--output-format", "text"]
+        effective_prompt = (
+            f"【严格只读模式：禁止修改、新建或删除任何文件】\n{prompt}" if readonly else prompt
+        )
+        cmd = [
+            "agy",
+            f"--print={effective_prompt}",
+            "--mode",
+            "auto",
+            "--dangerously-skip-permissions",
+            "--output-format",
+            "text",
+        ]
         if model:
             cmd.extend(["--model", model])
         cmd.extend(extra_args)

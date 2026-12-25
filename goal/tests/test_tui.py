@@ -36,6 +36,29 @@ class TestTuiHelpers(unittest.TestCase):
         ]
         self.assertEqual(tui.compute_summary_counts(records), (2, 1))
 
+    def test_build_bottom_lines_wraps_long_pause_reasons(self) -> None:
+        dummy_path = Path("/tmp/goal.md")
+        long_reason = "这是一个很长的暂停原因用于验证折行之后不会丢失末尾关键字：TAIL_OK"
+        rec = registry.GoalRecord(
+            Path("/tmp/a"),
+            "a",
+            "s1",
+            "t1",
+            "main",
+            "",
+            dummy_path,
+            "",
+            False,
+            status="paused",
+            pause_reasons=[long_reason],
+            events=[{"ts": "21:30", "role": "supervisor", "message": "已暂停"}],
+        )
+        lines = tui.build_bottom_lines(rec, 30)
+        joined = "\n".join(text for text, _ in lines)
+        self.assertIn("TAIL_OK", joined)
+        self.assertGreaterEqual(len(lines), 4)
+        self.assertEqual(lines[0][1], "paused")
+
 
 if __name__ == "__main__":
     unittest.main()

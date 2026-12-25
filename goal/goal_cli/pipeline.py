@@ -179,7 +179,15 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
                 f"必须在输出末尾给出 `DECISION: RETRY_EXECUTION` 或 `DECISION: PAUSE_FOR_GOAL_UPDATE`，"
                 f"并附 `GUIDANCE:` 或 `REASON:`。\n\n目标文档：\n{goal_text}\n\n失败输出：\n{dev_out}"
             )
-            _, sup_out = runners.run_role("supervisor", sup_cfg, worktree, sup_prompt, readonly=True)
+            rc_sup, sup_out = runners.run_role("supervisor", sup_cfg, worktree, sup_prompt, readonly=True)
+            if rc_sup != 0:
+                return _pause_with_reasons(
+                    repo_root,
+                    slug,
+                    sup_cfg,
+                    [f"管理员 CLI ({sup_cfg.get('cli')}) 执行失败 (exit={rc_sup}): {sup_out[:300]}"],
+                    supervisor_count,
+                )
             decision, reasons = _parse_supervisor_decision(sup_out)
             if decision == "PAUSE_FOR_GOAL_UPDATE":
                 return _pause_with_reasons(repo_root, slug, sup_cfg, reasons, supervisor_count)
@@ -273,7 +281,15 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
                 f"还是 goal.md 歧义/不可行（输出 `DECISION: PAUSE_FOR_GOAL_UPDATE` + `REASON:`）。\n\n"
                 f"目标文档：\n{goal_text}\n\n审稿意见：\n{rev_out}"
             )
-            _, sup_out = runners.run_role("supervisor", sup_cfg, worktree, sup_prompt, readonly=True)
+            rc_sup, sup_out = runners.run_role("supervisor", sup_cfg, worktree, sup_prompt, readonly=True)
+            if rc_sup != 0:
+                return _pause_with_reasons(
+                    repo_root,
+                    slug,
+                    sup_cfg,
+                    [f"管理员 CLI ({sup_cfg.get('cli')}) 执行失败 (exit={rc_sup}): {sup_out[:300]}"],
+                    supervisor_count,
+                )
             decision, reasons = _parse_supervisor_decision(sup_out)
             if decision == "PAUSE_FOR_GOAL_UPDATE":
                 return _pause_with_reasons(repo_root, slug, sup_cfg, reasons, supervisor_count)

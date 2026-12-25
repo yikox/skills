@@ -119,11 +119,10 @@ def run_role(
 
     if cli in ("agy", "antigravity"):
         mode = "plan" if readonly else "accept-edits"
-        cmd = ["agy", "--print", "--mode", mode, "--output-format", "text"]
+        cmd = ["agy", f"--print={prompt}", "--mode", mode, "--output-format", "text"]
         if model:
             cmd.extend(["--model", model])
         cmd.extend(extra_args)
-        cmd.append(prompt)
         return _run_streaming(cmd, cwd)
 
     raise ValueError(f"不支持的 CLI 类型: {cli}")
@@ -161,11 +160,10 @@ def run_interactive_btw(repo_path: Path, goal_path: Path, role_cfg: dict[str, An
         return subprocess.run(cmd, cwd=str(repo_path), check=False).returncode
 
     if cli in ("agy", "antigravity"):
-        cmd = ["agy"]
+        cmd = ["agy", f"--prompt-interactive={context_prompt}"]
         if model:
             cmd.extend(["--model", model])
         cmd.extend(extra_args)
-        cmd.extend(["-i", context_prompt])
         return subprocess.run(cmd, cwd=str(repo_path), check=False).returncode
 
     raise ValueError(f"不支持的交互式 CLI 类型: {cli}")

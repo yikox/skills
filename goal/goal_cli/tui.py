@@ -84,6 +84,23 @@ def compute_summary_counts(records: Sequence[registry.GoalRecord]) -> tuple[int,
     return running, paused
 
 
+def build_bottom_lines(rec: registry.GoalRecord, width: int) -> list[tuple[str, str]]:
+    """构造右侧下半区的折行内容（完整保留暂停原因与时间线动态）。"""
+    safe_w = max(12, width)
+    lines: list[tuple[str, str]] = []
+    if rec.status == "paused" and rec.pause_reasons:
+        for line in wrap_text("⚠ 暂停原因 / 管理员建议：", safe_w):
+            lines.append((line, "paused"))
+        for idx, reason in enumerate(rec.pause_reasons, 1):
+            for line in wrap_text(f"  {idx}. {reason}", safe_w):
+                lines.append((line, "paused"))
+    for ev in rec.events:
+        ev_text = f"{ev.get('ts', '--:--')} [{ev.get('role', '-')}] {ev.get('message', '')}"
+        for line in wrap_text(ev_text, safe_w):
+            lines.append((line, ""))
+    return lines
+
+
 def _safe_addstr(win: curses.window, y: int, x: int, text: str, max_w: int, attr: int = 0) -> None:
     h, w = win.getmaxyx()
     if y < 0 or y >= h or x < 0 or x >= w:
@@ -158,15 +175,16 @@ def _draw_screen(
     records: list[registry.GoalRecord],
     selected_idx: int,
     doc_scroll: int,
+    log_scroll: int | None,
     show_archived: bool,
     flash_msg: str,
-) -> int:
+) -> tuple[int, int]:
     stdscr.erase()
     max_y, max_x = stdscr.getmaxyx()
     if max_y < 10 or max_x < 40:
         _safe_addstr(stdscr, 0, 1, "终端窗口过小，请放大后查看 goal 看板", max_x - 2)
         stdscr.refresh()
-        return 0
+        return (0, 0)
 
     all_active = registry.discover_all_goals(include_archived=False)
     run_cnt, pause_cnt = compute_summary_counts(all_active)
@@ -259,34 +277,32 @@ def _draw_screen(
             stdscr,
             bot_top,
             detail_x + 1,
-            f"当前执行: {agent_desc} · {rec.status_label}{pr_desc}",
+            f"当前执行: {agent_desc} · {rec.status_label}{pr_desc} [u/d 滚动动态]",
             detail_w - 2,
             attrs.get(rec.status, 0) | curses.A_BOLD,
         )
 
-        dy = bot_top + 1
-        if rec.status == "paused" and rec.pause_reasons and dy < bot_top + bot_h:
-            _safe_addstr(
-                stdscr,
-                dy,
-                detail_x + 1,
-                f"⚠ 管理员建议修改 goal.md: {rec.pause_reasons[0]}",
-                detail_w - 2,
-                attrs.get("paused", 0) | curses.A_BOLD,
-            )
-            dy += 1
+        bottom_lines = build_bottom_lines(rec, max(12, detail_w - 2))
+        avail_ev = max(0, bot_h - 1)
+        max_log_scroll = max(0, len(bottom_lines) - avail_ev)
+        if log_scroll is None:
+            cur_log_scroll = 0 if (rec.status == "paused" and rec.pause_reasons) else max_log_scroll
+        else:
+            cur_log_scroll = max(0, min(log_scroll, max_log_scroll))
 
-        avail_ev = max(0, (bot_top + bot_h) - dy)
-        for ev in rec.events[-avail_ev:]:
-            ev_line = f"{ev.get('ts', '--:--')} [{ev.get('role', '-')}] {ev.get('message', '')}"
-            _safe_addstr(stdscr, dy, detail_x + 1, ev_line, detail_w - 2)
-            dy += 1
+        for offset in range(avail_ev):
+            line_idx = cur_log_scroll + offset
+            if line_idx >= len(bottom_lines):
+                break
+            text_line, style_name = bottom_lines[line_idx]
+            line_attr = (attrs.get("paused", 0) | curses.A_BOLD) if style_name == "paused" else 0
+            _safe_addstr(stdscr, bot_top + 1 + offset, detail_x + 1, text_line, detail_w - 2, line_attr)
 
         stdscr.refresh()
-        return clamped_scroll
+        return (clamped_scroll, cur_log_scroll)
 
     stdscr.refresh()
-    return 0
+    return (0, 0)
 
 
 def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
@@ -297,6 +313,7 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
 
     selected_idx = 0
     doc_scroll = 0
+    log_scroll: int | None = None
     show_archived = False
     flash_msg = ""
 
@@ -308,7 +325,9 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
         else:
             selected_idx = 0
 
-        doc_scroll = _draw_screen(stdscr, attrs, records, selected_idx, doc_scroll, show_archived, flash_msg)
+        doc_scroll, cur_log_scroll = _draw_screen(
+            stdscr, attrs, records, selected_idx, doc_scroll, log_scroll, show_archived, flash_msg
+        )
         flash_msg = ""
 
         key = stdscr.getch()
@@ -320,22 +339,31 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
             show_archived = not show_archived
             selected_idx = 0
             doc_scroll = 0
+            log_scroll = None
             continue
         if key in (curses.KEY_UP, ord("k")) and records:
             if selected_idx > 0:
                 selected_idx -= 1
                 doc_scroll = 0
+                log_scroll = None
             continue
         if key in (curses.KEY_DOWN, ord("j")) and records:
             if selected_idx < len(records) - 1:
                 selected_idx += 1
                 doc_scroll = 0
+                log_scroll = None
             continue
         if key in (ord("J"), curses.KEY_NPAGE):
             doc_scroll += 5
             continue
         if key in (ord("K"), curses.KEY_PPAGE):
             doc_scroll = max(0, doc_scroll - 5)
+            continue
+        if key in (ord("u"), ord("U")):
+            log_scroll = max(0, cur_log_scroll - 3)
+            continue
+        if key in (ord("d"), ord("D")):
+            log_scroll = cur_log_scroll + 3
             continue
 
         if not records:

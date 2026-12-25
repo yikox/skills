@@ -92,7 +92,7 @@ class TestConfigAndRegistry(unittest.TestCase):
             cmd = mock_popen.call_args[0][0]
             self.assertEqual(
                 cmd,
-                ["agy", "--print", "--mode", "plan", "--output-format", "text", "--model", "gemini-4-neon-high", "review prompt"],
+                ["agy", "--print=review prompt", "--mode", "plan", "--output-format", "text", "--model", "gemini-4-neon-high"],
             )
             self.assertEqual(mock_popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(mock_popen.call_args.kwargs["stderr"], subprocess.STDOUT)
@@ -105,7 +105,9 @@ class TestConfigAndRegistry(unittest.TestCase):
             )
             self.assertEqual(rc_btw, 0)
             btw_cmd = mock_btw.call_args[0][0]
-            self.assertEqual(btw_cmd[:4], ["agy", "--model", "gemini-4-neon-high", "-i"])
+            self.assertTrue(btw_cmd[0] == "agy")
+            self.assertTrue(btw_cmd[1].startswith("--prompt-interactive="))
+            self.assertEqual(btw_cmd[2:], ["--model", "gemini-4-neon-high"])
 
     def test_streaming_forwards_output_and_isolates_stdin(self) -> None:
         buf = io.StringIO()

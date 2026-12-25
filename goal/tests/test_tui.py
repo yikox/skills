@@ -80,6 +80,11 @@ class TestTuiHelpers(unittest.TestCase):
         self.assertIn("21:50 [review] 最新动态", lines[0][0])
         self.assertIn("17:20 [dev] 旧动态", lines[1][0])
 
+    def test_next_focus_cycles_panels(self) -> None:
+        self.assertEqual(tui.next_focus("list"), "doc")
+        self.assertEqual(tui.next_focus("doc"), "log")
+        self.assertEqual(tui.next_focus("log"), "list")
+
 
 if __name__ == "__main__":
     unittest.main()

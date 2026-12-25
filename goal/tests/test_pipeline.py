@@ -195,6 +195,8 @@ class TestPipelineEndToEnd(unittest.TestCase):
                 "status": "paused",
                 "pr_number": "LOCAL",
                 "pr_url": "local://goal/demo-resume",
+                "review_round": 2,
+                "fix_round": 1,
                 "pause_reasons": ["请明确输出文件名"],
             },
         )
@@ -203,6 +205,8 @@ class TestPipelineEndToEnd(unittest.TestCase):
         self.assertEqual((repo / "app.txt").read_text(encoding="utf-8"), "resumed-after-goal-update\n")
         state = registry.load_run_state(repo, "demo-resume")
         self.assertEqual(state["status"], "archived")
+        self.assertEqual(state["review_round"], 3)
+        self.assertEqual(state["fix_round"], 2)
 
     def test_review_cli_error_pauses_without_triggering_fix(self) -> None:
         os.environ["GOAL_TEST_SCENARIO"] = "review_cli_error"

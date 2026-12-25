@@ -216,8 +216,8 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
     review_cfg = roles.get("review", {})
     fix_cfg = roles.get("fix", {})
     sup_cfg = roles.get("supervisor", {})
-    review_round = 0
-    fix_round = 0
+    review_round = int(prev_state.get("review_round") or 0)
+    fix_round = int(prev_state.get("fix_round") or 0)
     consecutive_request_changes = 0
 
     # 若从已创建 PR 的 paused 状态恢复（用户已调整 goal.md），先按最新目标文档执行一次修复再重审；
@@ -225,7 +225,15 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
     is_cli_error_pause = any("CLI (" in r and "执行失败" in r for r in prev_pause_reasons)
     if was_paused and pr_number and not is_cli_error_pause:
         fix_round += 1
-        _set_stage(repo_root, slug, "fixing", "fix", fix_cfg, "根据更新后的 goal.md 执行恢复修复")
+        _set_stage(
+            repo_root,
+            slug,
+            "fixing",
+            "fix",
+            fix_cfg,
+            "根据更新后的 goal.md 执行恢复修复",
+            extra_state={"review_round": review_round, "fix_round": fix_round},
+        )
         resume_prompt = (
             f"你是修复执行者。此前任务因目标文档问题暂停，用户已更新 goal.md，请按最新目标补齐或调整实现并完成交付态验收：\n\n"
             f"最新目标文档：\n{goal_text}\n\n"
@@ -247,7 +255,15 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
 
     while True:
         review_round += 1
-        _set_stage(repo_root, slug, "reviewing", "review", review_cfg, f"开始第 {review_round} 轮独立只读审稿")
+        _set_stage(
+            repo_root,
+            slug,
+            "reviewing",
+            "review",
+            review_cfg,
+            f"开始第 {review_round} 轮独立只读审稿",
+            extra_state={"review_round": review_round, "fix_round": fix_round},
+        )
         diff_text = git_ops.get_diff_text(worktree, base_branch)
         head_sha = git_ops.get_head_short_sha(worktree)
         review_prompt = (
@@ -329,7 +345,15 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
 
         # 进入修复阶段
         fix_round += 1
-        _set_stage(repo_root, slug, "fixing", "fix", fix_cfg, f"开始第 {fix_round} 轮修复")
+        _set_stage(
+            repo_root,
+            slug,
+            "fixing",
+            "fix",
+            fix_cfg,
+            f"开始第 {fix_round} 轮修复",
+            extra_state={"review_round": review_round, "fix_round": fix_round},
+        )
         fix_prompt = (
             f"你是修复执行者。请按审稿意见修复问题并补齐测试与交付态复验：\n\n"
             f"规范：\n{_load_skill_prompt('goal-fix')}\n\n"

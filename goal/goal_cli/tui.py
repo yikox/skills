@@ -77,6 +77,17 @@ def wrap_text(text: str, max_w: int) -> list[str]:
     return lines or [""]
 
 
+FOCUS_ORDER = ("list", "doc", "log")
+
+
+def next_focus(current: str) -> str:
+    """在目标列表、goal.md 全文与阶段动态三个面板间循环切换焦点。"""
+    if current not in FOCUS_ORDER:
+        return FOCUS_ORDER[0]
+    idx = FOCUS_ORDER.index(current)
+    return FOCUS_ORDER[(idx + 1) % len(FOCUS_ORDER)]
+
+
 def compute_summary_counts(records: Sequence[registry.GoalRecord]) -> tuple[int, int]:
     """统计本机运行中与暂停待处理目标数。"""
     running = sum(1 for r in records if r.status in ("running", "reviewing", "fixing", "supervising"))
@@ -159,14 +170,14 @@ def _launch_selected(rec: registry.GoalRecord) -> None:
 
 def _dynamic_footer(rec: registry.GoalRecord | None) -> str:
     if rec is None:
-        return "[v] 活跃/归档  [q] 退出"
+        return "[Tab] 切焦点  [v] 活跃/归档  [q] 退出"
     if rec.status == "idle":
-        return "[r] 启动执行  [b] btw 进项目聊  [v] 活跃/归档  [q] 退出"
+        return "[r] 启动执行  [b] btw 进项目聊  [Tab] 切焦点  [v] 活跃/归档  [q] 退出"
     if rec.status == "paused":
-        return "[r] 继续执行  [Enter] 进 tmux 现场  [b] btw 进项目聊  [v] 活跃/归档  [q] 退出"
+        return "[r] 继续执行  [Enter] 进 tmux 现场  [b] btw 进项目聊  [Tab] 切焦点  [v] 活跃/归档  [q] 退出"
     if rec.status == "archived":
-        return "[b] btw 进项目聊  [v] 活跃/归档  [q] 退出"
-    return "[Enter] 进 tmux 现场  [b] btw 进项目聊  [v] 活跃/归档  [q] 退出"
+        return "[b] btw 进项目聊  [Tab] 切焦点  [v] 活跃/归档  [q] 退出"
+    return "[Enter] 进 tmux 现场  [b] btw 进项目聊  [Tab] 切焦点  [v] 活跃/归档  [q] 退出"
 
 
 def _draw_screen(
@@ -176,15 +187,16 @@ def _draw_screen(
     selected_idx: int,
     doc_scroll: int,
     log_scroll: int | None,
+    focus: str,
     show_archived: bool,
     flash_msg: str,
-) -> tuple[int, int]:
+) -> tuple[int, int, tuple[int, int, int, int, int]]:
     stdscr.erase()
     max_y, max_x = stdscr.getmaxyx()
     if max_y < 10 or max_x < 40:
         _safe_addstr(stdscr, 0, 1, "终端窗口过小，请放大后查看 goal 看板", max_x - 2)
         stdscr.refresh()
-        return (0, 0)
+        return (0, 0, (0, 0, 0, 0, 0))
 
     all_active = registry.discover_all_goals(include_archived=False)
     run_cnt, pause_cnt = compute_summary_counts(all_active)
@@ -223,7 +235,8 @@ def _draw_screen(
         stdscr.vline(body_top, list_w, curses.ACS_VLINE, body_h)
 
     # 左侧：目标列表
-    _safe_addstr(stdscr, body_top, 1, f"本机目标 ({len(records)})", list_w - 2, curses.A_BOLD)
+    list_prefix = "▶ " if focus == "list" else ""
+    _safe_addstr(stdscr, body_top, 1, f"{list_prefix}本机目标 ({len(records)})", list_w - 2, curses.A_BOLD)
     if not records:
         _safe_addstr(stdscr, body_top + 2, 2, "暂无匹配的目标文档", list_w - 3)
     else:
@@ -248,18 +261,22 @@ def _draw_screen(
         bot_h = max(2, (detail_top + detail_h) - bot_top)
         stdscr.hline(detail_top + top_h, detail_x, curses.ACS_HLINE, detail_w)
 
+        wrapped = wrap_text(rec.goal_content, max(10, detail_w - 2))
+        doc_view_h = max(1, top_h - 1)
+        max_scroll = max(0, len(wrapped) - doc_view_h)
+        clamped_scroll = max(0, min(doc_scroll, max_scroll))
+        doc_prefix = "▶ " if focus == "doc" else ""
+        doc_end = min(len(wrapped), clamped_scroll + doc_view_h)
+        doc_pos = f"{clamped_scroll + 1}-{doc_end}/{len(wrapped)}" if wrapped else "0/0"
         _safe_addstr(
             stdscr,
             detail_top,
             detail_x + 1,
-            f"goal.md 全文 ({rec.repo_name}/{rec.slug}) [J/K 滚动]",
+            f"{doc_prefix}goal.md 全文 ({rec.repo_name}/{rec.slug}) [{doc_pos}] [J/K]",
             detail_w - 2,
             curses.A_BOLD,
         )
-        wrapped = wrap_text(rec.goal_content, max(10, detail_w - 2))
-        max_scroll = max(0, len(wrapped) - (top_h - 1))
-        clamped_scroll = max(0, min(doc_scroll, max_scroll))
-        for offset in range(top_h - 1):
+        for offset in range(doc_view_h):
             line_idx = clamped_scroll + offset
             if line_idx >= len(wrapped):
                 break
@@ -273,11 +290,12 @@ def _draw_screen(
             else "尚未启动"
         )
         pr_desc = f" | PR: #{rec.pr_number}" if rec.pr_number else ""
+        log_prefix = "▶ " if focus == "log" else ""
         _safe_addstr(
             stdscr,
             bot_top,
             detail_x + 1,
-            f"当前执行: {agent_desc} · {rec.status_label}{pr_desc} [u/d 滚动动态]",
+            f"{log_prefix}当前执行: {agent_desc} · {rec.status_label}{pr_desc}",
             detail_w - 2,
             attrs.get(rec.status, 0) | curses.A_BOLD,
         )
@@ -299,21 +317,26 @@ def _draw_screen(
             _safe_addstr(stdscr, bot_top + 1 + offset, detail_x + 1, text_line, detail_w - 2, line_attr)
 
         stdscr.refresh()
-        return (clamped_scroll, cur_log_scroll)
+        return (clamped_scroll, cur_log_scroll, (list_w, detail_x, detail_top, top_h, bot_top))
 
     stdscr.refresh()
-    return (0, 0)
+    return (0, 0, (list_w, detail_x, detail_top, detail_top, detail_top))
 
 
 def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
     curses.curs_set(0)
     stdscr.nodelay(False)
     stdscr.timeout(1000)
+    try:
+        curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
+    except curses.error:
+        pass
     attrs = _init_colors()
 
     selected_idx = 0
     doc_scroll = 0
     log_scroll: int | None = None
+    focus = "list"
     show_archived = False
     flash_msg = ""
 
@@ -325,8 +348,8 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
         else:
             selected_idx = 0
 
-        doc_scroll, cur_log_scroll = _draw_screen(
-            stdscr, attrs, records, selected_idx, doc_scroll, log_scroll, show_archived, flash_msg
+        doc_scroll, cur_log_scroll, layout = _draw_screen(
+            stdscr, attrs, records, selected_idx, doc_scroll, log_scroll, focus, show_archived, flash_msg
         )
         flash_msg = ""
 
@@ -335,20 +358,53 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
             continue
         if key in (ord("q"), ord("Q")):
             return 0
+        if key == 9:  # Tab 切换面板焦点
+            focus = next_focus(focus)
+            continue
         if key in (ord("v"), ord("V")):
             show_archived = not show_archived
             selected_idx = 0
             doc_scroll = 0
             log_scroll = None
             continue
+        if key == curses.KEY_MOUSE and records:
+            try:
+                _, mx, my, _, bstate = curses.getmouse()
+            except curses.error:
+                continue
+            list_w, detail_x, detail_top, top_h, bot_top = layout
+            wheel_up = bool(bstate & getattr(curses, "BUTTON4_PRESSED", 0))
+            wheel_down = bool(bstate & getattr(curses, "BUTTON5_PRESSED", 0))
+            if wheel_up or wheel_down:
+                delta = -3 if wheel_up else 3
+                if mx >= detail_x and my >= bot_top:
+                    log_scroll = max(0, cur_log_scroll + delta)
+                elif mx >= detail_x and my >= detail_top and my < detail_top + top_h:
+                    doc_scroll = max(0, doc_scroll + delta)
+                elif mx < list_w:
+                    step = -1 if wheel_up else 1
+                    new_idx = max(0, min(len(records) - 1, selected_idx + step))
+                    if new_idx != selected_idx:
+                        selected_idx = new_idx
+                        doc_scroll = 0
+                        log_scroll = None
+            continue
         if key in (curses.KEY_UP, ord("k")) and records:
-            if selected_idx > 0:
+            if focus == "doc":
+                doc_scroll = max(0, doc_scroll - 2)
+            elif focus == "log":
+                log_scroll = max(0, cur_log_scroll - 2)
+            elif selected_idx > 0:
                 selected_idx -= 1
                 doc_scroll = 0
                 log_scroll = None
             continue
         if key in (curses.KEY_DOWN, ord("j")) and records:
-            if selected_idx < len(records) - 1:
+            if focus == "doc":
+                doc_scroll += 2
+            elif focus == "log":
+                log_scroll = cur_log_scroll + 2
+            elif selected_idx < len(records) - 1:
                 selected_idx += 1
                 doc_scroll = 0
                 log_scroll = None

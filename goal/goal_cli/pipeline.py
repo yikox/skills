@@ -113,6 +113,8 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
     session_name = tmux_ops.build_session_name(slug)
 
     prev_state = registry.load_run_state(repo_root, slug)
+    was_paused = prev_state.get("status") == "paused"
+    prev_pause_reasons = [str(x) for x in prev_state.get("pause_reasons", [])]
     supervisor_count = int(prev_state.get("supervisor_count") or 0)
 
     worktree = git_ops.ensure_worktree(repo_root, slug, base_branch)
@@ -203,6 +205,29 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
     review_round = 0
     fix_round = 0
     consecutive_request_changes = 0
+
+    # 若从已创建 PR 的 paused 状态恢复（用户已调整 goal.md），先按最新目标文档执行一次修复再重审
+    if was_paused and pr_number:
+        fix_round += 1
+        _set_stage(repo_root, slug, "fixing", "fix", fix_cfg, "根据更新后的 goal.md 执行恢复修复")
+        resume_prompt = (
+            f"你是修复执行者。此前任务因目标文档问题暂停，用户已更新 goal.md，请按最新目标补齐或调整实现并完成交付态验收：\n\n"
+            f"最新目标文档：\n{goal_text}\n\n"
+            f"此前暂停原因：\n" + "\n".join(prev_pause_reasons) + "\n\n"
+            f"规范：\n{_load_skill_prompt('goal-fix')}\n"
+        )
+        rc_resume, resume_out = runners.run_role("fix", fix_cfg, worktree, resume_prompt, readonly=False)
+        if rc_resume != 0:
+            return _pause_with_reasons(
+                repo_root,
+                slug,
+                sup_cfg,
+                [f"恢复修复失败：{resume_out[:120]}"],
+                supervisor_count,
+            )
+        fix_sha = git_ops.commit_all(worktree, f"[bugfix] 按更新后的 goal.md 修复 {slug}")
+        git_ops.push_branch(worktree, branch)
+        git_ops.comment_pr(worktree, pr_number, f"已按更新后的 goal.md 完成恢复修复（{fix_sha or 'clean'}）。")
 
     while True:
         review_round += 1

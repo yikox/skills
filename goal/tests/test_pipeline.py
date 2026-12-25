@@ -71,6 +71,13 @@ elif scenario == "soft_limit":
     elif role == "supervisor":
         hit("sup")
         print("DECISION: RETRY_EXECUTION\nGUIDANCE: 继续重试")
+
+elif scenario == "resume_from_paused_with_pr":
+    if role == "fix":
+        (cwd / "app.txt").write_text("resumed-after-goal-update\n", encoding="utf-8")
+        print("按更新后 goal.md 修复完成")
+    elif role == "review":
+        print("VERDICT: APPROVE")
 """
 
 
@@ -166,6 +173,25 @@ class TestPipelineEndToEnd(unittest.TestCase):
         state = registry.load_run_state(repo, "demo-limit")
         self.assertEqual(state["status"], "paused")
         self.assertGreater(state["supervisor_count"], 2)
+
+    def test_resume_from_paused_with_existing_pr_triggers_fix_first(self) -> None:
+        os.environ["GOAL_TEST_SCENARIO"] = "resume_from_paused_with_pr"
+        repo = self._init_repo_with_goal("demo-resume")
+        registry.save_run_state(
+            repo,
+            "demo-resume",
+            {
+                "status": "paused",
+                "pr_number": "LOCAL",
+                "pr_url": "local://goal/demo-resume",
+                "pause_reasons": ["请明确输出文件名"],
+            },
+        )
+        rc = pipeline.run_pipeline(repo, "demo-resume")
+        self.assertEqual(rc, 0)
+        self.assertEqual((repo / "app.txt").read_text(encoding="utf-8"), "resumed-after-goal-update\n")
+        state = registry.load_run_state(repo, "demo-resume")
+        self.assertEqual(state["status"], "archived")
 
 
 if __name__ == "__main__":

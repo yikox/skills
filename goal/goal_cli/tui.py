@@ -133,6 +133,11 @@ def _launch_selected(rec: registry.GoalRecord) -> None:
         cwd=rec.repo_root,
         command=["python3", bin_path, "_worker", str(rec.repo_root), rec.slug],
     )
+    registry.save_run_state(
+        rec.repo_root,
+        rec.slug,
+        {"status": "running", "tmux_session": session_name},
+    )
 
 
 def _dynamic_footer(rec: registry.GoalRecord | None) -> str:

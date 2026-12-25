@@ -1,0 +1,389 @@
+"""基于标准库 curses 的全屏任务看板 TUI（方案 A 左右分栏 Master-Detail）。"""
+
+from __future__ import annotations
+
+import curses
+import os
+import unicodedata
+from pathlib import Path
+from typing import Sequence
+
+from goal_cli import config as cfg_mod
+from goal_cli import registry, runners, tmux_ops
+
+STATUS_ICONS = {
+    "idle": "⚪",
+    "running": "🔵",
+    "reviewing": "🟡",
+    "fixing": "🟡",
+    "supervising": "🟡",
+    "paused": "🔴",
+    "archived": "🟢",
+}
+
+
+def char_width(ch: str) -> int:
+    """计算单个字符终端显示宽度（兼容中文全角字符）。"""
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 2
+    return 1
+
+
+def display_width(text: str) -> int:
+    """计算字符串终端显示宽度。"""
+    return sum(char_width(c) for c in text)
+
+
+def truncate_text(text: str, max_w: int) -> str:
+    """按显示宽度安全截断文本，不把宽字符截断到半个。"""
+    if max_w <= 0:
+        return ""
+    if display_width(text) <= max_w:
+        return text
+    out: list[str] = []
+    cur = 0
+    limit = max(0, max_w - 1)
+    for ch in text:
+        w = char_width(ch)
+        if cur + w > limit:
+            break
+        out.append(ch)
+        cur += w
+    return "".join(out) + ("…" if max_w >= 1 else "")
+
+
+def wrap_text(text: str, max_w: int) -> list[str]:
+    """按终端显示宽度把多行文本折行。"""
+    if max_w <= 1:
+        return [text]
+    lines: list[str] = []
+    for raw_line in text.splitlines() or [""]:
+        if not raw_line:
+            lines.append("")
+            continue
+        buf: list[str] = []
+        cur = 0
+        for ch in raw_line:
+            w = char_width(ch)
+            if cur + w > max_w and buf:
+                lines.append("".join(buf))
+                buf = [ch]
+                cur = w
+            else:
+                buf.append(ch)
+                cur += w
+        if buf:
+            lines.append("".join(buf))
+    return lines or [""]
+
+
+def compute_summary_counts(records: Sequence[registry.GoalRecord]) -> tuple[int, int]:
+    """统计本机运行中与暂停待处理目标数。"""
+    running = sum(1 for r in records if r.status in ("running", "reviewing", "fixing", "supervising"))
+    paused = sum(1 for r in records if r.status == "paused")
+    return running, paused
+
+
+def _safe_addstr(win: curses.window, y: int, x: int, text: str, max_w: int, attr: int = 0) -> None:
+    h, w = win.getmaxyx()
+    if y < 0 or y >= h or x < 0 or x >= w:
+        return
+    avail = min(max_w, w - x - 1)
+    if avail <= 0:
+        return
+    clipped = truncate_text(text, avail)
+    try:
+        win.addstr(y, x, clipped, attr)
+    except curses.error:
+        pass
+
+
+def _init_colors() -> dict[str, int]:
+    curses.start_color()
+    try:
+        curses.use_default_colors()
+    except curses.error:
+        pass
+    pairs = {
+        "header": (curses.COLOR_CYAN, -1),
+        "selected": (curses.COLOR_BLACK, curses.COLOR_CYAN),
+        "paused": (curses.COLOR_RED, -1),
+        "running": (curses.COLOR_BLUE, -1),
+        "reviewing": (curses.COLOR_YELLOW, -1),
+        "archived": (curses.COLOR_GREEN, -1),
+        "dim": (curses.COLOR_WHITE, -1),
+    }
+    attrs: dict[str, int] = {}
+    for idx, (name, (fg, bg)) in enumerate(pairs.items(), 1):
+        try:
+            curses.init_pair(idx, fg, bg)
+            attrs[name] = curses.color_pair(idx)
+        except curses.error:
+            attrs[name] = curses.A_NORMAL
+    return attrs
+
+
+def _launch_selected(rec: registry.GoalRecord) -> None:
+    session_name = tmux_ops.build_session_name(rec.slug)
+    if tmux_ops.has_session(session_name):
+        return
+    bin_path = str(Path(__file__).resolve().parent.parent / "bin" / "goal")
+    tmux_ops.start_detached_session(
+        session_name=session_name,
+        cwd=rec.repo_root,
+        command=["python3", bin_path, "_worker", str(rec.repo_root), rec.slug],
+    )
+    registry.save_run_state(
+        rec.repo_root,
+        rec.slug,
+        {"status": "running", "tmux_session": session_name},
+    )
+
+
+def _dynamic_footer(rec: registry.GoalRecord | None) -> str:
+    if rec is None:
+        return "[v] 活跃/归档  [q] 退出"
+    if rec.status == "idle":
+        return "[r] 启动执行  [b] btw 进项目聊  [v] 活跃/归档  [q] 退出"
+    if rec.status == "paused":
+        return "[r] 继续执行  [Enter] 进 tmux 现场  [b] btw 进项目聊  [v] 活跃/归档  [q] 退出"
+    if rec.status == "archived":
+        return "[b] btw 进项目聊  [v] 活跃/归档  [q] 退出"
+    return "[Enter] 进 tmux 现场  [b] btw 进项目聊  [v] 活跃/归档  [q] 退出"
+
+
+def _draw_screen(
+    stdscr: curses.window,
+    attrs: dict[str, int],
+    records: list[registry.GoalRecord],
+    selected_idx: int,
+    doc_scroll: int,
+    show_archived: bool,
+    flash_msg: str,
+) -> int:
+    stdscr.erase()
+    max_y, max_x = stdscr.getmaxyx()
+    if max_y < 10 or max_x < 40:
+        _safe_addstr(stdscr, 0, 1, "终端窗口过小，请放大后查看 goal 看板", max_x - 2)
+        stdscr.refresh()
+        return 0
+
+    all_active = registry.discover_all_goals(include_archived=False)
+    run_cnt, pause_cnt = compute_summary_counts(all_active)
+    view_label = "归档视图" if show_archived else "活跃视图"
+
+    # 顶栏
+    header = f" goal ── 本机总览 ── 运行中: {run_cnt}  暂停待处理: {pause_cnt}  [{view_label}] "
+    _safe_addstr(stdscr, 0, 0, header, max_x, attrs.get("header", 0) | curses.A_BOLD)
+    stdscr.hline(1, 0, curses.ACS_HLINE, max_x)
+
+    body_top = 2
+    footer_y = max_y - 1
+    body_h = footer_y - body_top - 1
+    stdscr.hline(footer_y - 1, 0, curses.ACS_HLINE, max_x)
+
+    rec = records[selected_idx] if records and 0 <= selected_idx < len(records) else None
+    footer_text = flash_msg if flash_msg else _dynamic_footer(rec)
+    _safe_addstr(stdscr, footer_y, 1, footer_text, max_x - 2, curses.A_BOLD)
+
+    narrow = max_x < 96
+    if narrow:
+        list_h = max(4, body_h // 3)
+        detail_top = body_top + list_h + 1
+        list_w = max_x
+        detail_x = 0
+        detail_w = max_x
+        detail_h = max(4, (footer_y - 1) - detail_top)
+        stdscr.hline(body_top + list_h, 0, curses.ACS_HLINE, max_x)
+    else:
+        list_w = max(28, int(max_x * 0.35))
+        list_h = body_h
+        detail_x = list_w + 1
+        detail_w = max_x - detail_x
+        detail_top = body_top
+        detail_h = body_h
+        stdscr.vline(body_top, list_w, curses.ACS_VLINE, body_h)
+
+    # 左侧：目标列表
+    _safe_addstr(stdscr, body_top, 1, f"本机目标 ({len(records)})", list_w - 2, curses.A_BOLD)
+    if not records:
+        _safe_addstr(stdscr, body_top + 2, 2, "暂无匹配的目标文档", list_w - 3)
+    else:
+        visible_slots = max(1, (list_h - 1) // 2)
+        start_idx = max(0, selected_idx - visible_slots + 1) if selected_idx >= visible_slots else 0
+        row_y = body_top + 1
+        for i in range(start_idx, min(len(records), start_idx + visible_slots)):
+            item = records[i]
+            is_sel = i == selected_idx
+            icon = STATUS_ICONS.get(item.status, "⚪")
+            line1 = f"{'▸' if is_sel else ' '} {icon} {item.repo_name}"
+            line2 = f"    {item.slug} · {item.status_label}"
+            row_attr = attrs.get("selected", curses.A_REVERSE) if is_sel else attrs.get(item.status, 0)
+            _safe_addstr(stdscr, row_y, 1, line1, list_w - 2, row_attr | (curses.A_BOLD if is_sel else 0))
+            _safe_addstr(stdscr, row_y + 1, 1, line2, list_w - 2, row_attr)
+            row_y += 2
+
+    # 右侧：上 goal.md 全文 + 下当前 Agent 与动态
+    if rec is not None and detail_h >= 6:
+        top_h = max(3, int(detail_h * 0.58))
+        bot_top = detail_top + top_h + 1
+        bot_h = max(2, (detail_top + detail_h) - bot_top)
+        stdscr.hline(detail_top + top_h, detail_x, curses.ACS_HLINE, detail_w)
+
+        _safe_addstr(
+            stdscr,
+            detail_top,
+            detail_x + 1,
+            f"goal.md 全文 ({rec.repo_name}/{rec.slug}) [J/K 滚动]",
+            detail_w - 2,
+            curses.A_BOLD,
+        )
+        wrapped = wrap_text(rec.goal_content, max(10, detail_w - 2))
+        max_scroll = max(0, len(wrapped) - (top_h - 1))
+        clamped_scroll = max(0, min(doc_scroll, max_scroll))
+        for offset in range(top_h - 1):
+            line_idx = clamped_scroll + offset
+            if line_idx >= len(wrapped):
+                break
+            _safe_addstr(stdscr, detail_top + 1 + offset, detail_x + 1, wrapped[line_idx], detail_w - 2)
+
+        agent_desc = (
+            f"{rec.current_role} ({rec.current_cli or '-'}"
+            + (f" / {rec.current_model}" if rec.current_model else "")
+            + ")"
+            if rec.current_role
+            else "尚未启动"
+        )
+        pr_desc = f" | PR: #{rec.pr_number}" if rec.pr_number else ""
+        _safe_addstr(
+            stdscr,
+            bot_top,
+            detail_x + 1,
+            f"当前执行: {agent_desc} · {rec.status_label}{pr_desc}",
+            detail_w - 2,
+            attrs.get(rec.status, 0) | curses.A_BOLD,
+        )
+
+        dy = bot_top + 1
+        if rec.status == "paused" and rec.pause_reasons and dy < bot_top + bot_h:
+            _safe_addstr(
+                stdscr,
+                dy,
+                detail_x + 1,
+                f"⚠ 管理员建议修改 goal.md: {rec.pause_reasons[0]}",
+                detail_w - 2,
+                attrs.get("paused", 0) | curses.A_BOLD,
+            )
+            dy += 1
+
+        avail_ev = max(0, (bot_top + bot_h) - dy)
+        for ev in rec.events[-avail_ev:]:
+            ev_line = f"{ev.get('ts', '--:--')} [{ev.get('role', '-')}] {ev.get('message', '')}"
+            _safe_addstr(stdscr, dy, detail_x + 1, ev_line, detail_w - 2)
+            dy += 1
+
+        stdscr.refresh()
+        return clamped_scroll
+
+    stdscr.refresh()
+    return 0
+
+
+def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
+    curses.curs_set(0)
+    stdscr.nodelay(False)
+    stdscr.timeout(1000)
+    attrs = _init_colors()
+
+    selected_idx = 0
+    doc_scroll = 0
+    show_archived = False
+    flash_msg = ""
+
+    while True:
+        all_records = registry.discover_all_goals(cwd=cwd, include_archived=show_archived)
+        records = [r for r in all_records if r.is_archived] if show_archived else [r for r in all_records if not r.is_archived]
+        if records:
+            selected_idx = max(0, min(selected_idx, len(records) - 1))
+        else:
+            selected_idx = 0
+
+        doc_scroll = _draw_screen(stdscr, attrs, records, selected_idx, doc_scroll, show_archived, flash_msg)
+        flash_msg = ""
+
+        key = stdscr.getch()
+        if key == -1:
+            continue
+        if key in (ord("q"), ord("Q")):
+            return 0
+        if key in (ord("v"), ord("V")):
+            show_archived = not show_archived
+            selected_idx = 0
+            doc_scroll = 0
+            continue
+        if key in (curses.KEY_UP, ord("k")) and records:
+            if selected_idx > 0:
+                selected_idx -= 1
+                doc_scroll = 0
+            continue
+        if key in (curses.KEY_DOWN, ord("j")) and records:
+            if selected_idx < len(records) - 1:
+                selected_idx += 1
+                doc_scroll = 0
+            continue
+        if key in (ord("J"), curses.KEY_NPAGE):
+            doc_scroll += 5
+            continue
+        if key in (ord("K"), curses.KEY_PPAGE):
+            doc_scroll = max(0, doc_scroll - 5)
+            continue
+
+        if not records:
+            continue
+        rec = records[selected_idx]
+
+        if key in (ord("r"), ord("R")):
+            if rec.status in ("idle", "paused"):
+                try:
+                    _launch_selected(rec)
+                    flash_msg = f"已在后台启动 {rec.slug}"
+                except Exception as exc:
+                    flash_msg = f"启动失败: {exc}"
+            else:
+                flash_msg = f"{rec.slug} 当前正在运行中"
+            continue
+
+        if key in (10, 13, curses.KEY_ENTER):
+            session_name = tmux_ops.build_session_name(rec.slug)
+            if not tmux_ops.has_session(session_name):
+                flash_msg = f"后台会话 {session_name} 未在运行"
+                continue
+            curses.endwin()
+            try:
+                tmux_ops.attach_session(session_name)
+            finally:
+                stdscr = curses.initscr()
+                curses.curs_set(0)
+                stdscr.timeout(1000)
+            continue
+
+        if key in (ord("b"), ord("B")):
+            cfg = cfg_mod.load_config(rec.repo_root)
+            btw_cfg = cfg.get("roles", {}).get("btw", {})
+            curses.endwin()
+            try:
+                runners.run_interactive_btw(rec.repo_root, rec.goal_path, btw_cfg)
+            except Exception as exc:
+                flash_msg = f"拉起 btw 失败: {exc}"
+            finally:
+                stdscr = curses.initscr()
+                curses.curs_set(0)
+                stdscr.timeout(1000)
+            continue
+
+
+def run_tui(cwd: Path | None = None) -> int:
+    """启动全屏 curses 任务看板。"""
+    if not os.environ.get("TERM"):
+        os.environ["TERM"] = "xterm-256color"
+    return curses.wrapper(_tui_loop, cwd)

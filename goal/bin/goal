@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""goal 套件命令行与 TUI 看板入口。"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+
+def _bootstrap() -> None:
+    # 解析软链接指向的真实 goal/ 根目录，确保任意工作目录下均可导入 goal_cli
+    script_path = Path(__file__).resolve()
+    goal_root = script_path.parent.parent
+    if str(goal_root) not in sys.path:
+        sys.path.insert(0, str(goal_root))
+
+    from goal_cli.main import main
+
+    raise SystemExit(main())
+
+
+if __name__ == "__main__":
+    _bootstrap()

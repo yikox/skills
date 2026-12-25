@@ -92,11 +92,17 @@ if ((${#targets[@]} == 0)); then
   )
 fi
 
-# 发现 skill:凡含 SKILL.md 的目录即一个 skill,取其目录名。
+# 发现 skill:扫描 zh/ 与 goal/skills/ 下含 SKILL.md 的目录,取其目录名。
 skills=()
 while IFS= read -r -d '' skill_file; do
   skills+=("$(dirname "$skill_file")")
 done < <(find "$src_dir" -name SKILL.md -type f -print0)
+
+if [[ -d "$repo_dir/goal/skills" ]]; then
+  while IFS= read -r -d '' skill_file; do
+    skills+=("$(dirname "$skill_file")")
+  done < <(find "$repo_dir/goal/skills" -name SKILL.md -type f -print0)
+fi
 
 if ((${#skills[@]} == 0)); then
   echo "No skills found in $src_dir" >&2
@@ -212,6 +218,15 @@ done
 
 if ((dry_run)); then
   echo "Dry run: would link ${#skills[@]} skill(s) to ${#targets[@]} target(s)."
+  if [[ -f "$repo_dir/goal/bin/goal" && ${#positional[@]} -eq 1 ]]; then
+    echo "Dry run: would link $HOME/.local/bin/goal -> $repo_dir/goal/bin/goal"
+  fi
 else
   echo "Linked ${#skills[@]} skill(s) to ${#targets[@]} target(s)."
+  if [[ -f "$repo_dir/goal/bin/goal" && ${#positional[@]} -eq 1 ]]; then
+    mkdir -p "$HOME/.local/bin"
+    rm -f "$HOME/.local/bin/goal"
+    ln -s "$repo_dir/goal/bin/goal" "$HOME/.local/bin/goal"
+    echo "Linked goal command: $HOME/.local/bin/goal -> $repo_dir/goal/bin/goal"
+  fi
 fi

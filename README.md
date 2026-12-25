@@ -31,7 +31,7 @@
 | `using-codex-cli` | 低带宽调度本地 Codex CLI 做分析、规划、结构化自动化或隔离代码修改 |
 | `goal-discuss` | 以领域专业从业者视角辅助讨论需求，对齐产品最终形态与交付验收方式 |
 | `goal-spec` | 将讨论定稿落盘为 `docs/goals/<slug>/goal.md`，只描述最终形态与交付验收标准 |
-| `goal-run` | 从 `goal.md` 开始全自动脱手执行：开发、交付态验收、提 PR、审核修复循环、合并与归档 |
+| `goal-run` | 通过 `goal run <slug>` 或 `goal` TUI 看板在后台 `tmux` 启动全自动脱手交付 |
 | `goal-review` | 对 goal 分支或 PR 进行六维度规范审核，输出 `review.md` 与 PR 评论 |
 | `goal-fix` | 自动消化审核意见，分诊修复问题、补齐测试并复跑交付态验收 |
 | `goal-archive` | 在 PR 合并或中止后归档文档、回写摘要并清理分支与 worktree |
@@ -43,7 +43,8 @@
 ```text
 AGENTS.md   # 本仓库约定(AI 协作规则唯一事实源)
 CLAUDE.md   # @AGENTS.md 引入
-zh/         # 全部 skill 源码,每个 skill 子目录含 SKILL.md,可带按需读取的专题文档
+zh/         # 独立 skill 源码,每个 skill 子目录含 SKILL.md,可带按需读取的专题文档
+goal/       # goal 套件:TUI 后台任务看板、tmux 托管编排 CLI 与配套 6 个 goal-* skill
 install.sh  # 安装脚本
 skill-hub/  # 本机 Skill 全盘扫描、软链去重与 AI 工具快捷启动台 (含 Skill Hub.app)
 ```

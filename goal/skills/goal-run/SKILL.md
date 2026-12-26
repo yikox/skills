@@ -1,36 +1,25 @@
 ---
 name: goal-run
-description: 托管执行 goal 文档的全自动脱手流水线。支持通过 `goal run <slug>` 或 `goal` TUI 看板在后台 tmux 会话启动，自动完成独立 worktree 开发、交付态实测验收、创建 PR、独立无历史 goal-review 审核、goal-fix 修复与管理员裁决循环、自动合并 PR 及 goal-archive 归档。
+description: 通过执行 `goal run <slug>` 在后台 tmux 会话中启动或继续目标文档的全自动脱手交付流水线。当用户要求启动 goal 执行、运行 goal-run 或把已落盘的 goal.md 交给后台流水线托管时使用。
 ---
 
 # 托管执行目标（goal-run）
 
-从 `docs/goals/<slug>/goal.md` 出发，在后台独立 `tmux` 会话与独立 git worktree 中全自动脱手完成实现、交付态验收、提 PR、审核修复与管理员裁决闭环、合并与归档，并通知用户可直接使用。
+本 skill 的职责是**触发 `goal run <slug>` CLI**，将 `docs/goals/<slug>/goal.md` 交给后台独立 `tmux` 会话与独立 worktree 中的全自动流水线托管执行，而不是在当前对话里直接代劳实现。
 
-## 启动方式
+## 执行步骤
 
-- **推荐（后台脱手）**：在目标仓库运行 `goal run <slug>`（仅有一个活跃目标时可省略 `<slug>`），或直接运行 `goal` 进入 TUI 看板按 `[r]` 启动。随时按 `[Enter]` 钻入对应 `tmux` 实时会话，`Ctrl-b d` 脱离后回到看板。
-- **直接执行（无 TUI 调度器时）**：由当前 Agent 在独立 worktree（分支 `goal/<slug>`）中按以下阶段顺序执行。
-
-## 阶段 1：自主实现与交付态验收
-
-1. **校验目标文档**：读取 `docs/goals/<slug>/goal.md`，确认最终形态、`AC-*` 验收标准与交付态验收方式清晰无歧义；若存在核心缺失或歧义，立即暂停并指出需要修改 `goal.md` 的具体点。
-2. **最简可靠实现**：严格对齐 `goal.md` 的“最终形态与体验”，优先复用仓库现有组件、样式体系与架构，保持改动简洁聚焦。
-3. **自动化测试与交付态实测验收**：
-   - 为新增逻辑与关键边界编写或更新测试，跑通构建、lint 与测试套件。
-   - 严格按 `goal.md` 中的**交付态验收方式**执行真实验证（如打包产物、启动本地服务或预览界面、端到端实测交互），逐条核对 `AC-1..AC-N`。未跑通真实交付态验收前，不得进入提 PR 阶段。
-
-## 阶段 2：提交分支与创建 PR
-
-1. **规范提交**：清理临时产物，按目标仓库提交规范提交到 `goal/<slug>`（遵守仓库 hook，不使用 `--no-verify`）。
-2. **推送与提 PR**：推送分支到远端，使用平台 CLI（如 `gh pr create`）向 `base_branch` 创建 PR（标题 `[goal] <title>`，正文含 Goal 路径、改动摘要、`AC-*` 核对与测试/交付态实测证据）。
-
-## 阶段 3：独立审核、修复、管理员裁决与合并归档
-
-1. **独立无历史审稿**：调用 `goal-review` 对 PR 进行独立只读审查，产出/更新 `docs/goals/<slug>/review.md` 与 PR 评论。
-2. **修复与管理员（Supervisor）裁决**：
-   - 裁决 `REQUEST_CHANGES`：调用 `goal-fix` 修复并推送后重新审稿。
-   - 出现卡点、验收失败、`BLOCKED_HUMAN` 或审修未收敛时，交由管理员（`supervisor`）裁决：
-     - **执行侧问题**：给出明确纠偏指令打回继续执行（受连续纠偏软上限保护，默认 5 次）。
-     - **目标本身问题**（`goal.md` 歧义、矛盾或不可实现）：立即暂停并保留 `tmux` 与 worktree 现场，发通知指出需修改 `goal.md` 的具体点；人工更新后按 `[r]` 或重跑 `goal run <slug>` 接续。
-3. **合并与归档**：审核裁决 `APPROVE` 且必要检查通过后自动合并 PR，立即调用 `goal-archive` 迁移归档并清理 worktree 与分支，最后通知用户已完成并给出可直接使用的方式。
+1. **确定目标 `<slug>`**：
+   - 若用户已指定 `<slug>`（或当前对话刚生成对应 `goal.md`），直接使用该 `<slug>`。
+   - 若未指定，扫描当前仓库 `docs/goals/*/goal.md`（排除 `docs/goals/archive/`）：
+     - 仅有一个活跃目标时，直接选用该目标（可直接运行 `goal run <slug>` 或 `goal run`）。
+     - 存在多个活跃目标时，列出候选 `<slug>` 请用户确认后再执行。
+     - 若无活跃目标，提示用户先通过 `goal-discuss` / `goal-spec` 生成 `docs/goals/<slug>/goal.md`。
+2. **执行 `goal run <slug>`**：
+   - 在目标仓库根目录执行 `goal run <slug>`。
+   - 若提示找不到 `goal` 命令，引导用户运行本套件安装脚本（`./goal/install.sh`）或检查 `~/.local/bin/goal` 是否已在 `PATH` 中，不要绕过 CLI 自行手动实现。
+3. **禁止在当前会话代劳实现**：
+   - 不要在当前对话中直接修改业务代码、创建 worktree、提 PR 或手动执行审修与归档；全部开发、交付态验收、PR 审核修复与归档均由 `goal run <slug>` 启动的后台流水线负责。
+4. **反馈启动状态**：
+   - 向用户汇报命令输出（包括 `<slug>`、后台 `tmux` 会话名以及是否已在运行）。
+   - 提示用户可运行 `goal` 打开 TUI 看板查看实时进度，或按 `Enter` 钻入 `tmux` 现场（`Ctrl-b d` 脱离回到看板）。

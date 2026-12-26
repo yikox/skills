@@ -11,13 +11,19 @@ from typing import Any
 from goal_cli import config as cfg_mod
 from goal_cli import git_ops, notify, registry, runners, tmux_ops
 
-GOAL_ROOT = Path(__file__).resolve().parent.parent
+PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+
+DEV_EXECUTION_RULES = """\
+1. 校验目标文档：读取 goal.md，确认最终形态、AC-* 验收标准与交付态验收方式清晰无歧义；若存在核心缺失或歧义，立即非零退出并明确指出需要修改 goal.md 的具体点。
+2. 最简可靠实现：严格对齐 goal.md 的“最终形态与体验”，优先复用仓库现有组件、样式体系与架构，保持改动简洁聚焦。
+3. 自动化测试与交付态实测验收：为新增逻辑与关键边界编写或更新测试，跑通构建、lint 与测试套件；严格按 goal.md 中的交付态验收方式执行真实验证，逐条核对 AC-*。
+4. 职责边界：只负责在当前 worktree 中完成代码实现、测试与交付态验收；不要自行执行 `goal run`、提交 PR 或归档，提交与后续审修、合并、归档由外层流水线自动接管。"""
 
 
-def _load_skill_prompt(skill_name: str) -> str:
-    skill_file = GOAL_ROOT / "skills" / skill_name / "SKILL.md"
-    if skill_file.is_file():
-        return skill_file.read_text(encoding="utf-8")
+def _load_prompt(name: str) -> str:
+    prompt_file = PROMPTS_DIR / f"{name}.md"
+    if prompt_file.is_file():
+        return prompt_file.read_text(encoding="utf-8")
     return ""
 
 
@@ -146,7 +152,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
             _set_stage(repo_root, slug, "running", "dev", dev_cfg, "开始开发并准备交付态验收")
             dev_prompt = (
                 f"你是开发执行者。请严格按以下目标文档实现全部功能并完成交付态验收：\n\n{goal_text}\n\n"
-                f"执行约束：\n{_load_skill_prompt('goal-run')}\n"
+                f"执行约束：\n{DEV_EXECUTION_RULES}\n"
             )
             if guidance:
                 dev_prompt += f"\n管理员纠偏指令：\n{guidance}\n"
@@ -239,7 +245,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
             f"你是修复执行者。此前任务因目标文档问题暂停，用户已更新 goal.md，请按最新目标补齐或调整实现并完成交付态验收：\n\n"
             f"最新目标文档：\n{goal_text}\n\n"
             f"此前暂停原因：\n" + "\n".join(prev_pause_reasons) + "\n\n"
-            f"规范：\n{_load_skill_prompt('goal-fix')}\n"
+            f"规范：\n{_load_prompt('fix')}\n"
         )
         rc_resume, resume_out = runners.run_role("fix", fix_cfg, worktree, resume_prompt, readonly=False)
         if rc_resume != 0:
@@ -271,7 +277,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
             f"你是独立只读审稿人（第 {review_round} 轮，commit {head_sha}）。\n"
             f"请严格按以下规范审查目标达成度、风险、代码整洁度与交付态验收证据，"
             f"并在输出末尾明确写出 `VERDICT: APPROVE`、`VERDICT: REQUEST_CHANGES` 或 `VERDICT: BLOCKED_HUMAN`。\n\n"
-            f"规范：\n{_load_skill_prompt('goal-review')}\n\n"
+            f"规范：\n{_load_prompt('review')}\n\n"
             f"目标文档：\n{goal_text}\n\n"
             f"变更 Diff：\n{diff_text}"
         )
@@ -357,7 +363,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
         )
         fix_prompt = (
             f"你是修复执行者。请按审稿意见修复问题并补齐测试与交付态复验：\n\n"
-            f"规范：\n{_load_skill_prompt('goal-fix')}\n\n"
+            f"规范：\n{_load_prompt('fix')}\n\n"
             f"最新审稿结果：\n{rev_out}\n"
         )
         if guidance:

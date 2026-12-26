@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 安装 goal 命令到 ~/.local/bin/goal，并将 goal/skills/ 下的 6 个 skill 软链接到本机各 Agent skills 目录。
+# 安装 goal 命令到 ~/.local/bin/goal，并将 goal/skills/ 下的 3 个 skill 软链接到本机各 Agent skills 目录。
 # 兼容 bash 3.2(macOS 自带)。
 set -euo pipefail
 
@@ -61,11 +61,24 @@ while IFS= read -r -d '' skill_file; do
   skills+=("$(dirname "$skill_file")")
 done < <(find "$goal_dir/skills" -name SKILL.md -type f -print0)
 
+removed_skills=(goal-review goal-fix goal-archive)
+
 for target in "${targets[@]}"; do
   expanded="${target/#\~/$HOME}"
   if ((!dry_run)); then
     mkdir -p "$expanded"
   fi
+  for old in "${removed_skills[@]}"; do
+    old_dst="$expanded/$old"
+    if [[ -L "$old_dst" || -e "$old_dst" ]]; then
+      if ((dry_run)); then
+        echo "Would remove obsolete $old_dst"
+      else
+        rm -rf "$old_dst"
+        echo "Removed obsolete $old -> $old_dst"
+      fi
+    fi
+  done
   for skill in "${skills[@]}"; do
     name="$(basename "$skill")"
     dst="$expanded/$name"

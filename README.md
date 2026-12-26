@@ -32,11 +32,8 @@
 | `goal-discuss` | 以领域专业从业者视角辅助讨论需求，对齐产品最终形态与交付验收方式 |
 | `goal-spec` | 将讨论定稿落盘为 `docs/goals/<slug>/goal.md`，只描述最终形态与交付验收标准 |
 | `goal-run` | 通过 `goal run <slug>` 或 `goal` TUI 看板在后台 `tmux` 启动全自动脱手交付 |
-| `goal-review` | 对 goal 分支或 PR 进行六维度规范审核，输出 `review.md` 与 PR 评论 |
-| `goal-fix` | 自动消化审核意见，分诊修复问题、补齐测试并复跑交付态验收 |
-| `goal-archive` | 在 PR 合并或中止后归档文档、回写摘要并清理分支与 worktree |
 
-大多数 skill 由 agent 按 `description` 自行判断是否加载;`code-review` 仅在显式调用时加载；三个 CLI 调度 skill 也只在显式调用 `$using-*-cli` 或明确点名对应 CLI 时加载。`goal-*` 是一套配套的需求到归档脱手流水线（`goal-discuss` → `goal-spec` → `goal-run` 串联 `goal-review` / `goal-fix` / `goal-archive`）。
+大多数 skill 由 agent 按 `description` 自行判断是否加载;`code-review` 仅在显式调用时加载；三个 CLI 调度 skill 也只在显式调用 `$using-*-cli` 或明确点名对应 CLI 时加载。`goal-*` 是一套配套的需求到交付入口（`goal-discuss` → `goal-spec` → `goal-run` 触发 `goal` 后台脱手流水线）。
 
 ## 仓库结构
 
@@ -44,7 +41,7 @@
 AGENTS.md   # 本仓库约定(AI 协作规则唯一事实源)
 CLAUDE.md   # @AGENTS.md 引入
 zh/         # 独立 skill 源码,每个 skill 子目录含 SKILL.md,可带按需读取的专题文档
-goal/       # goal 套件:TUI 后台任务看板、tmux 托管编排 CLI 与配套 6 个 goal-* skill
+goal/       # goal 套件:TUI 后台任务看板、tmux 托管编排 CLI 与配套 3 个 goal-* skill
 install.sh  # 安装脚本
 skill-hub/  # 本机 Skill 全盘扫描、软链去重与 AI 工具快捷启动台 (含 Skill Hub.app)
 ```

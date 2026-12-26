@@ -5,7 +5,7 @@
 ## 安装
 
 ```sh
-./goal/install.sh          # 安装 goal 命令到 ~/.local/bin/goal 并链接 6 个 skill
+./goal/install.sh          # 安装 goal 命令到 ~/.local/bin/goal 并链接 3 个 skill
 ./goal/install.sh --dry-run
 ```
 

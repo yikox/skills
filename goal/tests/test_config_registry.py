@@ -257,6 +257,34 @@ class TestConfigAndRegistry(unittest.TestCase):
         self.assertFalse(any(c.args[0][:3] == ["gh", "pr", "merge"] for c in mock_run.call_args_list))
         self.assertEqual(self._git(repo, "status", "--porcelain"), "M tracked.txt")
 
+    def test_merge_pr_allows_untracked_local_config_and_preserves_it(self) -> None:
+        repo, wt, origin = self._github_repo("local-config")
+        config.set_config_value("auto_merge", "true", repo_path=repo, local=True)
+        local_config = repo / ".goal" / "config.json"
+        self.assertTrue(local_config.is_file())
+        self.assertEqual(
+            self._git(repo, "status", "--porcelain", "--untracked-files=all"),
+            "?? .goal/config.json",
+        )
+        gh_patch, data = self._gh_mock(repo, wt, origin)
+        with patch("goal_cli.git_ops.use_github_pr", return_value=True), gh_patch:
+            git_ops.merge_pr(wt, repo, "main", "goal/demo", "17")
+        self.assertEqual(data["state"], "MERGED")
+        self.assertTrue(local_config.is_file())
+        self.assertTrue(json.loads(local_config.read_text(encoding="utf-8"))["auto_merge"])
+
+    def test_merge_pr_rejects_staged_file_before_remote_merge(self) -> None:
+        repo, wt, origin = self._github_repo("staged-base")
+        staged = repo / "staged.txt"
+        staged.write_text("staged change\n", encoding="utf-8")
+        self._git(repo, "add", "staged.txt")
+        gh_patch, _ = self._gh_mock(repo, wt, origin)
+        with patch("goal_cli.git_ops.use_github_pr", return_value=True), gh_patch as mock_run:
+            with self.assertRaisesRegex(RuntimeError, "基线工作区存在未提交改动"):
+                git_ops.merge_pr(wt, repo, "main", "goal/demo", "17")
+        self.assertFalse(any(c.args[0][:3] == ["gh", "pr", "merge"] for c in mock_run.call_args_list))
+        self.assertEqual(self._git(repo, "status", "--porcelain", "--untracked-files=no"), "A  staged.txt")
+
     def test_merge_pr_rejects_head_or_base_mismatch_before_remote_merge(self) -> None:
         for mismatch in ("head", "base"):
             with self.subTest(mismatch=mismatch):

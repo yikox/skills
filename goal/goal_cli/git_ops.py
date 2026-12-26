@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 from datetime import datetime
@@ -241,10 +240,9 @@ def merge_pr(
         data = _checked_pr(worktree, repo_root, pr_ref, base_branch)
         if data.get("state") not in ("OPEN", "MERGED"):
             raise RuntimeError("PR 已关闭或状态未知，无法合并")
-        # 只允许未跟踪的目标草稿与审稿记录，避免携带已暂存的改动切换分支。
-        changes = _run_git(repo_root, ["status", "--porcelain", "--untracked-files=all"])
-        if any(not re.fullmatch(r"\?\? docs/goals/[^/]+/(goal|review)\.md", line)
-               for line in changes.stdout.splitlines()):
+        # 忽略本地配置等未跟踪文件，但阻止切换基线时携带已跟踪改动。
+        changes = _run_git(repo_root, ["status", "--porcelain", "--untracked-files=no"])
+        if changes.stdout:
             raise RuntimeError("基线工作区存在未提交改动，请先处理后重试")
         if current_branch(repo_root) != base_branch:
             _run_git(repo_root, ["checkout", base_branch])

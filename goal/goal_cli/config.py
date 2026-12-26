@@ -25,6 +25,7 @@ def build_default_config() -> dict[str, Any]:
     default_cli = detect_default_cli()
     review_cli = "claude" if shutil.which("claude") else default_cli
     return {
+        "auto_merge": False,
         "max_supervisor_interventions": 5,
         "roles": {
             "dev": {"cli": default_cli, "model": "", "args": []},
@@ -102,9 +103,9 @@ def set_config_value(
     local: bool = False,
 ) -> Path:
     """按点号路径设置配置项，如 roles.review.cli 或 max_supervisor_interventions。"""
-    target = get_local_config_path(repo_path) if local else get_global_config_path()
     if local and repo_path is None:
         raise ValueError("当前不在 Git 仓库中，无法写入项目级配置")
+    target = get_local_config_path(repo_path) if local else get_global_config_path()
     current = _read_json(target)
     parts = [p for p in key.split(".") if p]
     if not parts:
@@ -117,6 +118,10 @@ def set_config_value(
         if parts[2] == "args":
             parsed_val = json.loads(value) if value.strip().startswith("[") else value.split()
         current.setdefault("roles", {}).setdefault(parts[1], {})[parts[2]] = parsed_val
+    elif key == "auto_merge":
+        if value not in ("true", "false"):
+            raise ValueError("auto_merge 仅支持 true 或 false")
+        current[key] = value == "true"
     elif key == "max_supervisor_interventions":
         num = int(value)
         if num < 1:

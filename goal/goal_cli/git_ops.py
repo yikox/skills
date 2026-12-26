@@ -37,7 +37,10 @@ def get_repo_root(path: str | Path | None = None) -> Path | None:
     )
     if res.returncode != 0:
         return None
-    return Path(res.stdout.strip()).resolve()
+    root = Path(res.stdout.strip()).resolve()
+    if root.parent.name == "goal-worktrees" and root.parent.parent.name == ".git":
+        return root.parents[2]
+    return root
 
 
 def _has_origin(repo_root: Path) -> bool:
@@ -75,7 +78,8 @@ def ensure_worktree(repo_root: Path, slug: str, base_branch: str) -> Path:
         return wt_dir
 
     wt_dir.parent.mkdir(parents=True, exist_ok=True)
-    sync_base_branch(repo_root, base_branch)
+    if not base_branch.startswith("goal/"):
+        sync_base_branch(repo_root, base_branch)
 
     branch_exists = _run_git(repo_root, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], check=False).returncode == 0
     if branch_exists:
@@ -83,7 +87,7 @@ def ensure_worktree(repo_root: Path, slug: str, base_branch: str) -> Path:
     else:
         start_ref = f"origin/{base_branch}"
         has_origin_ref = _run_git(repo_root, ["show-ref", "--verify", "--quiet", f"refs/remotes/{start_ref}"], check=False).returncode == 0
-        ref = start_ref if has_origin_ref else base_branch
+        ref = start_ref if has_origin_ref and not base_branch.startswith("goal/") else base_branch
         _run_git(repo_root, ["worktree", "add", "-b", branch, str(wt_dir), ref])
     return wt_dir
 
@@ -113,7 +117,9 @@ def commit_all(cwd: Path, message: str) -> str:
     """暂存并提交当前 worktree 的全部改动，返回短 SHA；无改动返回空串。"""
     if not has_uncommitted_changes(cwd):
         return ""
-    _run_git(cwd, ["add", "-A"])
+    _run_git(cwd, ["add", "-A", "--", ".", ":(exclude)docs/goals/*/review.md"])
+    if _run_git(cwd, ["diff", "--cached", "--quiet"], check=False).returncode == 0:
+        return ""
     _run_git(cwd, ["commit", "-m", message])
     return get_head_short_sha(cwd)
 
@@ -203,7 +209,9 @@ def merge_pr(
     pr_ref: str,
 ) -> str:
     """合并 PR（GitHub 走 gh pr merge --squash；本地环境直接快进/压缩合并到 base_branch），返回合并 commit SHA。"""
-    if use_github_pr(repo_root) and pr_ref and pr_ref != "LOCAL":
+    if pr_ref and pr_ref != "LOCAL":
+        if not use_github_pr(repo_root):
+            raise RuntimeError("无法访问原 GitHub PR，请检查 gh 和 origin 后重试")
         already_merged = get_pr_merge_commit(repo_root, pr_ref)
         if already_merged:
             sync_base_branch(repo_root, base_branch)
@@ -231,6 +239,35 @@ def merge_pr(
     return get_head_short_sha(repo_root)
 
 
+def current_branch(path: Path) -> str:
+    return _run_git(path, ["branch", "--show-current"]).stdout.strip()
+
+
+def check_goal_worktree(worktree: Path, slug: str) -> None:
+    if not (worktree / ".git").is_file() or current_branch(worktree) != f"goal/{slug}":
+        raise RuntimeError(f"目标 {slug} 的隔离工作区缺失或分支不匹配")
+    changes = _run_git(worktree, ["status", "--porcelain", "--", ".", f":(exclude)docs/goals/{slug}/review.md"])
+    if changes.stdout:
+        raise RuntimeError(f"{slug} 存在未提交改动，请先通过反馈修复并重审")
+
+
+def verify_merge(worktree: Path, base: Path, pr: str, base_branch: str) -> None:
+    """清理前核对实际合入结果，避免误删未推送的现场提交。"""
+    if pr == "LOCAL":
+        _run_git(base, ["merge-base", "--is-ancestor", get_head_short_sha(worktree), base_branch])
+        return
+    result = subprocess.run(
+        ["gh", "pr", "view", pr, "--json", "state,headRefOid,mergeCommit,baseRefName"],
+        cwd=base, capture_output=True, text=True,
+    )
+    data = json.loads(result.stdout) if result.returncode == 0 else {}
+    merged = (data.get("mergeCommit") or {}).get("oid")
+    if (data.get("state") != "MERGED" or not merged or data.get("baseRefName") != base_branch
+            or data.get("headRefOid") != _run_git(worktree, ["rev-parse", "HEAD"]).stdout.strip()):
+        raise RuntimeError("尚未确认当前提交已合入目标分支，保留工作区，请核对 PR")
+    _run_git(base, ["merge-base", "--is-ancestor", merged, base_branch])
+
+
 def archive_goal(
     repo_root: Path,
     slug: str,
@@ -241,6 +278,7 @@ def archive_goal(
     fix_rounds: int,
     delivery_summary: str,
     worktree_path: Path | None = None,
+    goal_path: Path | None = None,
 ) -> Path:
     """归档 docs/goals/<slug>/ 到 archive/<YYYY-MM-DD>-<slug>/，提交并安全清理 worktree/分支。"""
     cur_branch = _run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
@@ -259,12 +297,23 @@ def archive_goal(
         dest_dir = arch_base / f"{today}-{slug}-{suffix}"
         suffix += 1
 
+    # 主工作区起草的未跟踪子目标随归档移入父分支，已跟踪文档留给父分支合并时同步。
+    if goal_path and goal_path.parent != src_dir and not src_dir.exists():
+        origin = goal_path.parents[3]
+        if not _run_git(origin, ["ls-files", "--", str(goal_path.parent)]).stdout:
+            src_dir = goal_path.parent
     if src_dir.is_dir():
         shutil.move(str(src_dir), str(dest_dir))
     else:
         dest_dir.mkdir(parents=True, exist_ok=True)
 
     goal_file = dest_dir / "goal.md"
+    if goal_path and goal_path.is_file():
+        shutil.copy2(goal_path, goal_file)
+    if worktree_path:
+        review = worktree_path / "docs/goals" / slug / "review.md"
+        if review.is_file():
+            shutil.copy2(review, dest_dir / "review.md")
     if goal_file.is_file():
         summary_block = (
             "\n\n## 归档摘要\n"
@@ -278,25 +327,22 @@ def archive_goal(
         text = goal_file.read_text(encoding="utf-8").rstrip()
         goal_file.write_text(text + summary_block, encoding="utf-8")
 
-    if has_uncommitted_changes(repo_root):
-        _run_git(repo_root, ["add", "docs/goals"])
-        _run_git(repo_root, ["commit", "-m", f"[docs] 归档目标 {slug}"])
-        if _has_origin(repo_root):
-            _run_git(repo_root, ["push", "origin", base_branch], check=False)
+    paths = [str(dest_dir)]
+    if src_dir.parent == arch_base.parent and _run_git(repo_root, ["ls-files", "--", str(src_dir)]).stdout:
+        paths.append(str(src_dir))
+    _run_git(repo_root, ["add", "-A", "--", *paths])
+    _run_git(repo_root, ["commit", "-m", f"[docs] 归档目标 {slug}", "--", *paths])
+    if _has_origin(repo_root):
+        _run_git(repo_root, ["push", "origin", base_branch])
 
-    # 清理 worktree 与过程分支
+    # squash 后原提交不在基线历史中，依据已合并的 PR 和工作区检查清理。
     if worktree_path and worktree_path.is_dir():
-        wt_head = get_head_short_sha(worktree_path)
-        if wt_head:
-            is_anc = _run_git(repo_root, ["merge-base", "--is-ancestor", wt_head, base_branch], check=False)
-            if is_anc.returncode == 0:
-                _run_git(repo_root, ["worktree", "remove", "--force", str(worktree_path)], check=False)
-        else:
-            _run_git(repo_root, ["worktree", "remove", "--force", str(worktree_path)], check=False)
+        check_goal_worktree(worktree_path, slug)
+        _run_git(repo_root, ["worktree", "remove", "--force", str(worktree_path)])
 
     branch = f"goal/{slug}"
     if _run_git(repo_root, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], check=False).returncode == 0:
-        _run_git(repo_root, ["branch", "-D", branch], check=False)
+        _run_git(repo_root, ["branch", "-D", branch])
     if _has_origin(repo_root):
         _run_git(repo_root, ["push", "origin", "--delete", branch], check=False)
 

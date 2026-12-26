@@ -36,6 +36,38 @@ class TestTuiHelpers(unittest.TestCase):
         ]
         self.assertEqual(tui.compute_summary_counts(records), (2, 1))
 
+    def test_order_goal_tree_places_children_after_parent(self) -> None:
+        root = Path("/tmp/tree-repo")
+        goal_path = root / "docs/goals/goal.md"
+        child = registry.GoalRecord(
+            root, "tree-repo", "child", "子目标", "goal/parent", "", goal_path, "", False
+        )
+        other = registry.GoalRecord(
+            root, "tree-repo", "other", "其他", "main", "", goal_path, "", False
+        )
+        parent = registry.GoalRecord(
+            root, "tree-repo", "parent", "父目标", "main", "", goal_path, "", False
+        )
+        grandchild = registry.GoalRecord(
+            root, "tree-repo", "grandchild", "孙目标", "goal/child", "", goal_path, "", False
+        )
+        ordered = tui.order_goal_tree([child, other, grandchild, parent])
+        self.assertEqual([rec.slug for rec in ordered], ["other", "parent", "child", "grandchild"])
+        self.assertEqual(tui.goal_tree_prefix(parent, ordered), "")
+        self.assertEqual(tui.goal_tree_prefix(child, ordered), "└─ ")
+        self.assertEqual(tui.goal_tree_prefix(grandchild, ordered), "  └─ ")
+
+    def test_awaiting_human_status_and_footer(self) -> None:
+        rec = registry.GoalRecord(
+            Path("/tmp/a"), "a", "s1", "t1", "main", "", Path("/tmp/goal.md"), "", False,
+            status="awaiting_human",
+        )
+        self.assertEqual(tui.STATUS_ICONS[rec.status], "🟣")
+        footer = tui._dynamic_footer(rec)
+        self.assertIn("[m]", footer)
+        self.assertIn("[f]", footer)
+        self.assertIn("[b]", footer)
+
     def test_build_bottom_lines_wraps_long_pause_reasons(self) -> None:
         dummy_path = Path("/tmp/goal.md")
         long_reason = "这是一个很长的暂停原因用于验证折行之后不会丢失末尾关键字：TAIL_OK"

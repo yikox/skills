@@ -46,6 +46,26 @@ class TestConfigAndRegistry(unittest.TestCase):
         self.assertEqual(loaded["roles"]["dev"]["cli"], "codex")
         self.assertEqual(loaded["max_supervisor_interventions"], 7)
 
+    def test_auto_merge_defaults_to_false_and_can_be_set_by_cli(self) -> None:
+        repo = self.root / "repo-auto-merge"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, stdout=subprocess.DEVNULL)
+        self.assertFalse(config.load_config(repo)["auto_merge"])
+
+        old_cwd = Path.cwd()
+        try:
+            os.chdir(repo)
+            self.assertEqual(main.main(["config", "set", "auto_merge", "true", "--local"]), 0)
+            self.assertTrue(config.load_config(repo)["auto_merge"])
+            self.assertEqual(main.main(["config", "set", "auto_merge", "false", "--local"]), 0)
+            self.assertFalse(config.load_config(repo)["auto_merge"])
+        finally:
+            os.chdir(old_cwd)
+
+    def test_auto_merge_rejects_non_boolean_values(self) -> None:
+        with self.assertRaisesRegex(ValueError, "仅支持 true 或 false"):
+            config.set_config_value("auto_merge", "yes")
+
     def test_cross_repo_discovery_and_events(self) -> None:
         repo_a = self.root / "repo-a"
         repo_b = self.root / "repo-b"

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Sequence
 
 from goal_cli import config as cfg_mod
-from goal_cli import registry, runners, tmux_ops
+from goal_cli import pipeline, registry, runners, tmux_ops
 
 STATUS_ICONS = {
     "idle": "⚪",
@@ -18,6 +18,7 @@ STATUS_ICONS = {
     "fixing": "🟡",
     "supervising": "🟡",
     "paused": "🔴",
+    "awaiting_human": "🟣",
     "archived": "🟢",
 }
 
@@ -105,6 +106,53 @@ def compute_summary_counts(records: Sequence[registry.GoalRecord]) -> tuple[int,
     return running, paused
 
 
+def order_goal_tree(records: Sequence[registry.GoalRecord]) -> list[registry.GoalRecord]:
+    """按同仓库父目标将叠栈子目标紧随父目标排列。"""
+    by_key = {(r.repo_root, r.slug): r for r in records}
+    children: dict[tuple[Path, str], list[registry.GoalRecord]] = {}
+    roots: list[registry.GoalRecord] = []
+    for rec in records:
+        parent_slug = rec.base_branch.removeprefix("goal/") if rec.base_branch.startswith("goal/") else ""
+        parent_key = (rec.repo_root, parent_slug)
+        if parent_slug and parent_slug != rec.slug and parent_key in by_key:
+            children.setdefault(parent_key, []).append(rec)
+        else:
+            roots.append(rec)
+    out: list[registry.GoalRecord] = []
+    seen: set[tuple[Path, str]] = set()
+
+    def append_tree(rec: registry.GoalRecord) -> None:
+        key = (rec.repo_root, rec.slug)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(rec)
+        for child in children.get(key, []):
+            append_tree(child)
+
+    for rec in roots:
+        append_tree(rec)
+    for rec in records:
+        append_tree(rec)
+    return out
+
+
+def goal_tree_prefix(rec: registry.GoalRecord, records: Sequence[registry.GoalRecord]) -> str:
+    """返回目标在列表中的树形缩进。"""
+    by_key = {(r.repo_root, r.slug): r for r in records}
+    depth = 0
+    parent_slug = rec.base_branch.removeprefix("goal/") if rec.base_branch.startswith("goal/") else ""
+    seen = {rec.slug}
+    while parent_slug and parent_slug not in seen:
+        parent = by_key.get((rec.repo_root, parent_slug))
+        if parent is None:
+            break
+        depth += 1
+        seen.add(parent_slug)
+        parent_slug = parent.base_branch.removeprefix("goal/") if parent.base_branch.startswith("goal/") else ""
+    return ("  " * max(0, depth - 1) + "└─ ") if depth else ""
+
+
 def extract_archive_summary(goal_content: str) -> list[str]:
     """从已归档 goal.md 中提取“## 归档摘要”段落内容。"""
     lines: list[str] = []
@@ -186,23 +234,6 @@ def _init_colors() -> dict[str, int]:
     return attrs
 
 
-def _launch_selected(rec: registry.GoalRecord) -> None:
-    session_name = tmux_ops.build_session_name(rec.slug)
-    if tmux_ops.has_session(session_name):
-        return
-    bin_path = str(Path(__file__).resolve().parent.parent / "bin" / "goal")
-    tmux_ops.start_detached_session(
-        session_name=session_name,
-        cwd=rec.repo_root,
-        command=["python3", bin_path, "_worker", str(rec.repo_root), rec.slug],
-    )
-    registry.save_run_state(
-        rec.repo_root,
-        rec.slug,
-        {"status": "running", "tmux_session": session_name},
-    )
-
-
 def _dynamic_footer(rec: registry.GoalRecord | None) -> str:
     if rec is None:
         return "[Tab] 切焦点  [v] 全部/活跃/归档  [q] 退出"
@@ -212,7 +243,27 @@ def _dynamic_footer(rec: registry.GoalRecord | None) -> str:
         return "[r] 继续执行  [Enter] 进 tmux 现场  [b] btw 进项目聊  [Tab] 切焦点  [v] 全部/活跃/归档  [q] 退出"
     if rec.status == "archived":
         return "[b] btw 进项目聊  [Tab] 切焦点  [v] 全部/活跃/归档  [q] 退出"
+    if rec.status == "awaiting_human":
+        return "[m] 合并归档  [f] 反馈打回  [b] 现场对话  [Tab] 切焦点  [v] 全部/活跃/归档  [q] 退出"
     return "[Enter] 进 tmux 现场  [b] btw 进项目聊  [Tab] 切焦点  [v] 全部/活跃/归档  [q] 退出"
+
+
+def resolve_btw_workdir(rec: registry.GoalRecord) -> Path:
+    """优先在目标隔离 worktree 中启动 btw；无可用目录时回退到仓库根目录。"""
+    if rec.worktree_path:
+        worktree_path = Path(rec.worktree_path)
+        if worktree_path.is_dir():
+            return worktree_path
+    return rec.repo_root
+
+
+def _run_blocked_message(rec: registry.GoalRecord) -> str:
+    """解释为何当前状态不能通过 [r] 启动或继续执行。"""
+    if rec.status == "awaiting_human":
+        return f"{rec.slug} 等待人工处理，请按 [m] 合并归档或 [f] 反馈打回"
+    if rec.status in ("running", "reviewing", "fixing", "supervising"):
+        return f"{rec.slug} 当前正在运行中"
+    return f"{rec.slug} 当前状态为「{rec.status_label}」，不可启动执行"
 
 
 def _draw_screen(
@@ -283,8 +334,9 @@ def _draw_screen(
             item = records[i]
             is_sel = i == selected_idx
             icon = STATUS_ICONS.get(item.status, "⚪")
+            tree_prefix = goal_tree_prefix(item, records)
             line1 = f"{'▸' if is_sel else ' '} {icon} {item.repo_name}"
-            line2 = f"    {item.slug} · {item.status_label}"
+            line2 = f"    {tree_prefix}{item.slug} · {item.status_label}"
             row_attr = attrs.get("selected", curses.A_REVERSE) if is_sel else attrs.get(item.status, 0)
             _safe_addstr(stdscr, row_y, 1, line1, list_w - 2, row_attr | (curses.A_BOLD if is_sel else 0))
             _safe_addstr(stdscr, row_y + 1, 1, line2, list_w - 2, row_attr)
@@ -380,7 +432,9 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
     flash_msg = ""
 
     while True:
-        all_records = registry.discover_all_goals(cwd=cwd, include_archived=(view_mode != "active"))
+        all_records = order_goal_tree(
+            registry.discover_all_goals(cwd=cwd, include_archived=(view_mode != "active"))
+        )
         if view_mode == "active":
             records = [r for r in all_records if not r.is_archived]
         elif view_mode == "archived":
@@ -473,16 +527,16 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
         if key in (ord("r"), ord("R")):
             if rec.status in ("idle", "paused"):
                 try:
-                    _launch_selected(rec)
-                    flash_msg = f"已在后台启动 {rec.slug}"
+                    session_name = pipeline.launch_worker(rec)
+                    flash_msg = f"已在后台启动 {rec.slug} ({session_name})"
                 except Exception as exc:
                     flash_msg = f"启动失败: {exc}"
             else:
-                flash_msg = f"{rec.slug} 当前正在运行中"
+                flash_msg = _run_blocked_message(rec)
             continue
 
         if key in (10, 13, curses.KEY_ENTER):
-            session_name = tmux_ops.build_session_name(rec.slug)
+            session_name = rec.tmux_session or tmux_ops.build_session_name(rec.slug)
             if not tmux_ops.has_session(session_name):
                 flash_msg = f"后台会话 {session_name} 未在运行"
                 continue
@@ -500,7 +554,8 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
             btw_cfg = cfg.get("roles", {}).get("btw", {})
             curses.endwin()
             try:
-                runners.run_interactive_btw(rec.repo_root, rec.goal_path, btw_cfg)
+                workdir = resolve_btw_workdir(rec)
+                runners.run_interactive_btw(workdir, rec.goal_path, btw_cfg)
             except Exception as exc:
                 flash_msg = f"拉起 btw 失败: {exc}"
             finally:
@@ -508,6 +563,76 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
                 curses.curs_set(0)
                 stdscr.timeout(1000)
             continue
+
+        if key in (ord("m"), ord("M")):
+            if rec.status != "awaiting_human":
+                flash_msg = f"{rec.slug} 当前状态为「{rec.status_label}」，不可合并归档"
+            else:
+                try:
+                    flash_msg = pipeline.human_action(rec.repo_root, rec.slug, feedback=None)
+                except RuntimeError as exc:
+                    flash_msg = str(exc)
+                except Exception as exc:
+                    flash_msg = f"合并归档失败：{exc}"
+            continue
+
+        if key in (ord("f"), ord("F")):
+            if rec.status != "awaiting_human":
+                flash_msg = f"{rec.slug} 当前状态为「{rec.status_label}」，不可反馈打回"
+                continue
+            feedback = _prompt_feedback(stdscr)
+            if feedback is None or not feedback.strip():
+                flash_msg = "已取消反馈"
+                continue
+            try:
+                flash_msg = pipeline.human_action(rec.repo_root, rec.slug, feedback=feedback.strip())
+            except RuntimeError as exc:
+                flash_msg = str(exc)
+            except Exception as exc:
+                flash_msg = f"提交反馈失败：{exc}"
+            continue
+
+
+def _prompt_feedback(stdscr: curses.window) -> str | None:
+    """在底栏读取一行反馈；Esc 取消，支持中文输入与退格。"""
+    y, width = stdscr.getmaxyx()
+    y -= 1
+    chars: list[str] = []
+    try:
+        curses.curs_set(1)
+    except curses.error:
+        pass
+    while True:
+        prompt = "反馈（Enter 提交，Esc 取消）："
+        _safe_addstr(stdscr, y, 0, " " * max(1, width - 1), width)
+        _safe_addstr(stdscr, y, 1, prompt + "".join(chars), width - 2, curses.A_BOLD)
+        cursor_x = min(width - 1, 1 + display_width(prompt + "".join(chars)))
+        try:
+            stdscr.move(y, cursor_x)
+        except curses.error:
+            pass
+        stdscr.refresh()
+        try:
+            key = stdscr.get_wch()
+        except curses.error:
+            continue
+        if key == "\x1b":
+            result = None
+            break
+        if key in ("\n", "\r", curses.KEY_ENTER):
+            result = "".join(chars)
+            break
+        if key in (curses.KEY_BACKSPACE, "\b", "\x7f"):
+            if chars:
+                chars.pop()
+            continue
+        if isinstance(key, str) and key.isprintable():
+            chars.append(key)
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
+    return result
 
 
 def run_tui(cwd: Path | None = None) -> int:

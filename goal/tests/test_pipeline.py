@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 GOAL_ROOT = Path(__file__).resolve().parent.parent
 if str(GOAL_ROOT) not in sys.path:
     sys.path.insert(0, str(GOAL_ROOT))
 
-from goal_cli import config, pipeline, registry  # noqa: E402
+from goal_cli import config, main, pipeline, registry  # noqa: E402
 
 MOCK_RUNNER_CODE = r"""
 import os
@@ -30,7 +32,7 @@ def hit(name: str) -> int:
     f.write_text(str(n))
     return n
 
-if scenario == "happy":
+if scenario in ("happy", "stacked_child"):
     if role == "dev":
         (cwd / "app.txt").write_text("v1\n", encoding="utf-8")
         print("开发与交付态验收完成")
@@ -141,8 +143,48 @@ class TestPipelineEndToEnd(unittest.TestCase):
         subprocess.run(["git", "push", "-u", "origin", "main"], cwd=repo, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return repo
 
+    def _enable_auto_merge(self) -> None:
+        config.set_config_value("auto_merge", "true")
+
+    def _cli_in_repo(self, repo: Path, args: list[str]) -> int:
+        old_cwd = Path.cwd()
+        try:
+            os.chdir(repo)
+            return main.main(args)
+        finally:
+            os.chdir(old_cwd)
+
+    def test_auto_and_human_finish_hold_same_repo_lock(self) -> None:
+        slug = "demo-lock"
+        repo = self._init_repo_with_goal(slug)
+        os.environ["GOAL_TEST_SCENARIO"] = "happy"
+        self._enable_auto_merge()
+
+        def check_lock(rec):
+            self.assertEqual(rec.slug, slug)
+            with (repo / ".git/goal-finish.lock").open("a") as probe:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return "已检查锁"
+
+        with patch.object(pipeline, "_finish", side_effect=check_lock) as finish:
+            self.assertEqual(pipeline.run_pipeline(repo, slug), 0)
+            registry.save_run_state(repo, slug, {"status": "awaiting_human"})
+            pipeline.human_action(repo, slug)
+            self.assertEqual(finish.call_count, 2)
+
+    def test_missing_worktree_path_rejects_accept_and_feedback(self) -> None:
+        slug = "demo-no-path"
+        repo = self._init_repo_with_goal(slug)
+        registry.save_run_state(repo, slug, {"status": "awaiting_human", "pr_number": "LOCAL"})
+        with patch.object(pipeline, "Path", side_effect=AssertionError("不应探测当前目录")):
+            for feedback in (None, "调整"):
+                with self.assertRaisesRegex(RuntimeError, "缺少.*工作区"):
+                    pipeline.human_action(repo, slug, feedback)
+
     def test_happy_path_review_fix_merge_archive(self) -> None:
         os.environ["GOAL_TEST_SCENARIO"] = "happy"
+        self._enable_auto_merge()
         repo = self._init_repo_with_goal("demo-happy")
         rc = pipeline.run_pipeline(repo, "demo-happy")
         self.assertEqual(rc, 0)
@@ -158,6 +200,7 @@ class TestPipelineEndToEnd(unittest.TestCase):
 
     def test_supervisor_retry_then_pass(self) -> None:
         os.environ["GOAL_TEST_SCENARIO"] = "supervisor_retry_then_pass"
+        self._enable_auto_merge()
         repo = self._init_repo_with_goal("demo-retry")
         rc = pipeline.run_pipeline(repo, "demo-retry")
         self.assertEqual(rc, 0)
@@ -187,6 +230,7 @@ class TestPipelineEndToEnd(unittest.TestCase):
 
     def test_resume_from_paused_with_existing_pr_triggers_fix_first(self) -> None:
         os.environ["GOAL_TEST_SCENARIO"] = "resume_from_paused_with_pr"
+        self._enable_auto_merge()
         repo = self._init_repo_with_goal("demo-resume")
         registry.save_run_state(
             repo,
@@ -220,6 +264,129 @@ class TestPipelineEndToEnd(unittest.TestCase):
         self.assertFalse((self.marker_dir / "fix.count").exists())
         wt = Path(state["worktree_path"])
         self.assertFalse((wt / "docs" / "goals" / "demo-rev-err" / "review.md").exists())
+
+    def test_default_approval_waits_for_human_and_cli_accept_archives(self) -> None:
+        os.environ["GOAL_TEST_SCENARIO"] = "happy"
+        repo = self._init_repo_with_goal("demo-human-gate")
+        self.assertFalse(config.load_config(repo)["auto_merge"])
+
+        self.assertEqual(pipeline.run_pipeline(repo, "demo-human-gate"), 0)
+        state = registry.load_run_state(repo, "demo-human-gate")
+        self.assertEqual(state["status"], "awaiting_human")
+        self.assertEqual(state["pr_number"], "LOCAL")
+        self.assertTrue(Path(state["worktree_path"]).is_dir())
+        self.assertTrue((Path(state["worktree_path"]) / "docs/goals/demo-human-gate/review.md").is_file())
+        self.assertTrue((repo / ".git/refs/heads/goal/demo-human-gate").exists() or subprocess.run(
+            ["git", "show-ref", "--verify", "--quiet", "refs/heads/goal/demo-human-gate"], cwd=repo
+        ).returncode == 0)
+
+        self.assertEqual(self._cli_in_repo(repo, ["feedback", "demo-human-gate", ""]), 0)
+        self.assertEqual(registry.load_run_state(repo, "demo-human-gate")["status"], "awaiting_human")
+        self.assertEqual(self._cli_in_repo(repo, ["accept", "demo-human-gate"]), 0)
+        self.assertEqual(registry.load_run_state(repo, "demo-human-gate")["status"], "archived")
+        self.assertFalse(Path(state["worktree_path"]).exists())
+        self.assertTrue(list((repo / "docs/goals/archive").glob("*-demo-human-gate/goal.md")))
+
+    def test_accept_and_feedback_reject_non_waiting_or_empty_input(self) -> None:
+        repo = self._init_repo_with_goal("demo-invalid-actions")
+        old_cwd = Path.cwd()
+        try:
+            os.chdir(repo)
+            self.assertNotEqual(main.main(["accept", "demo-invalid-actions"]), 0)
+            self.assertNotEqual(main.main(["feedback", "demo-invalid-actions", ""]), 0)
+        finally:
+            os.chdir(old_cwd)
+        self.assertEqual(registry.load_run_state(repo, "demo-invalid-actions"), {})
+
+    def test_feedback_reuses_pr_and_worktree_then_rechecks_gate(self) -> None:
+        slug = "demo-feedback"
+        repo = self._init_repo_with_goal(slug)
+        os.environ["GOAL_TEST_SCENARIO"] = "happy"
+        self.assertEqual(pipeline.run_pipeline(repo, slug), 0)
+        original = registry.load_run_state(repo, slug)
+        worktree = Path(original["worktree_path"])
+        for auto in (False, True):
+            if auto:
+                self._enable_auto_merge()
+            with patch("goal_cli.tmux_ops.start_detached_session") as launch:
+                self.assertEqual(self._cli_in_repo(repo, ["feedback", "补充验收说明"]), 0)
+                launch.assert_called_once()
+            with patch("goal_cli.runners.run_role", side_effect=[(0, "修复完成"), (0, "VERDICT: APPROVE")]) as run:
+                self.assertEqual(pipeline.run_pipeline(repo, slug), 0)
+                self.assertEqual([c.args[0] for c in run.call_args_list], ["fix", "review"])
+                for call in run.call_args_list:
+                    self.assertEqual(call.args[2], worktree)
+                    self.assertIn("补充验收说明", call.args[3])
+            state = registry.load_run_state(repo, slug)
+            self.assertEqual(original["pr_url"], state["pr_url"])
+            self.assertEqual(state["status"], "archived" if auto else "awaiting_human")
+            self.assertEqual(worktree.exists(), not auto)
+            self.assertTrue(any("补充验收说明" in e["message"] for e in registry.load_events(repo, slug)))
+
+    def test_root_draft_uses_latest_local_parent_commit(self) -> None:
+        repo = self._init_repo_with_goal("parent")
+        os.environ["GOAL_TEST_SCENARIO"] = "happy"
+        self.assertEqual(pipeline.run_pipeline(repo, "parent"), 0)
+        wt = Path(registry.load_run_state(repo, "parent")["worktree_path"])
+        (wt / "local.txt").write_text("本地最新提交")
+        subprocess.run(["git", "add", "local.txt"], cwd=wt, check=True)
+        subprocess.run(["git", "commit", "-m", "本地更新"], cwd=wt, check=True)
+        draft = repo / "docs/goals/child/goal.md"
+        draft.parent.mkdir()
+        draft.write_text("---\nslug: child\nbase_branch: goal/parent\n---\n")
+        def execute(role, cfg, cwd, prompt, readonly):
+            self.assertTrue((cwd / "local.txt").exists())
+            if role == "dev":
+                (cwd / "child.txt").write_text("子目标")
+            return 0, "VERDICT: APPROVE"
+        with patch("goal_cli.runners.run_role", side_effect=execute):
+            self.assertEqual(pipeline.run_pipeline(repo, "child"), 0)
+        self.assertFalse(draft.exists())
+        self.assertTrue(list(wt.glob("docs/goals/archive/*-child/goal.md")))
+        self.assertEqual(subprocess.check_output(["git", "status", "--porcelain"], cwd=repo), b"")
+        self.assertEqual(self._cli_in_repo(repo, ["accept"]), 0)
+        self.assertTrue((repo / "child.txt").exists())
+
+    def test_stacked_child_is_archived_on_parent_branch_and_blocks_parent_until_done(self) -> None:
+        os.environ["GOAL_TEST_SCENARIO"] = "happy"
+        repo = self._init_repo_with_goal("demo-stack-parent")
+        self.assertEqual(pipeline.run_pipeline(repo, "demo-stack-parent"), 0)
+        parent_state = registry.load_run_state(repo, "demo-stack-parent")
+        parent_worktree = Path(parent_state["worktree_path"])
+
+        child = parent_worktree / "docs/goals/demo-stack-child/goal.md"
+        child.parent.mkdir(parents=True)
+        child.write_text(
+            "---\nslug: demo-stack-child\ntitle: 子目标\nbase_branch: goal/demo-stack-parent\ncreated: 2026-12-26\n---\n\n# 子目标\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "docs/goals/demo-stack-child/goal.md"],
+            cwd=parent_worktree, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ).returncode == 0)
+
+        blocked = self._cli_in_repo(repo, ["accept", "demo-stack-parent"])
+        self.assertNotEqual(blocked, 0)
+        self.assertEqual(registry.load_run_state(repo, "demo-stack-parent")["status"], "awaiting_human")
+
+        os.environ["GOAL_TEST_SCENARIO"] = "stacked_child"
+        (self.marker_dir / "review.count").unlink(missing_ok=True)
+        self.assertEqual(pipeline.run_pipeline(repo, "demo-stack-child"), 0)
+        child_state = registry.load_run_state(repo, "demo-stack-child")
+        self.assertEqual(child_state["status"], "archived")
+        child_archive = list((parent_worktree / "docs/goals/archive").glob("*-demo-stack-child"))
+        self.assertEqual(len(child_archive), 1)
+        latest_review = (child_archive[0] / "review.md").read_text(encoding="utf-8")
+        self.assertIn("round: 2", latest_review)
+        self.assertIn("verdict: APPROVE", latest_review)
+        self.assertEqual(
+            subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo, check=True,
+                           capture_output=True, text=True).stdout.strip(),
+            "main",
+        )
+
+        self.assertEqual(self._cli_in_repo(repo, ["accept", "demo-stack-parent"]), 0)
+        self.assertEqual(registry.load_run_state(repo, "demo-stack-parent")["status"], "archived")
 
 
 if __name__ == "__main__":

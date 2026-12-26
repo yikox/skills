@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 GOAL_ROOT = Path(__file__).resolve().parent.parent
 if str(GOAL_ROOT) not in sys.path:
@@ -35,6 +37,76 @@ class TestTuiHelpers(unittest.TestCase):
             registry.GoalRecord(Path("/tmp/b"), "b", "s4", "t4", "main", "", dummy_path, "", False, status="idle"),
         ]
         self.assertEqual(tui.compute_summary_counts(records), (2, 1))
+
+    def test_order_goal_tree_places_children_after_parent(self) -> None:
+        root = Path("/tmp/tree-repo")
+        goal_path = root / "docs/goals/goal.md"
+        child = registry.GoalRecord(
+            root, "tree-repo", "child", "子目标", "goal/parent", "", goal_path, "", False
+        )
+        other = registry.GoalRecord(
+            root, "tree-repo", "other", "其他", "main", "", goal_path, "", False
+        )
+        parent = registry.GoalRecord(
+            root, "tree-repo", "parent", "父目标", "main", "", goal_path, "", False
+        )
+        grandchild = registry.GoalRecord(
+            root, "tree-repo", "grandchild", "孙目标", "goal/child", "", goal_path, "", False
+        )
+        ordered = tui.order_goal_tree([child, other, grandchild, parent])
+        self.assertEqual([rec.slug for rec in ordered], ["other", "parent", "child", "grandchild"])
+        self.assertEqual(tui.goal_tree_prefix(parent, ordered), "")
+        self.assertEqual(tui.goal_tree_prefix(child, ordered), "└─ ")
+        self.assertEqual(tui.goal_tree_prefix(grandchild, ordered), "  └─ ")
+
+    def test_awaiting_human_status_and_footer(self) -> None:
+        rec = registry.GoalRecord(
+            Path("/tmp/a"), "a", "s1", "t1", "main", "", Path("/tmp/goal.md"), "", False,
+            status="awaiting_human",
+        )
+        self.assertEqual(tui.STATUS_ICONS[rec.status], "🟣")
+        footer = tui._dynamic_footer(rec)
+        self.assertIn("[m]", footer)
+        self.assertIn("[f]", footer)
+        self.assertIn("[b]", footer)
+
+    def test_run_blocked_message_matches_goal_state(self) -> None:
+        rec = registry.GoalRecord(
+            Path("/tmp/a"), "a", "s1", "s1", "main", "", Path("/tmp/goal.md"), "", False,
+            status="awaiting_human",
+        )
+        message = tui._run_blocked_message(rec)
+        self.assertIn("等待人工处理", message)
+        self.assertIn("[m]", message)
+        self.assertIn("[f]", message)
+
+        rec.status = "archived"
+        self.assertIn("已归档", tui._run_blocked_message(rec))
+
+    def test_resolve_btw_workdir_prefers_existing_worktree_and_falls_back(self) -> None:
+        repo_root = Path("/tmp/repo")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            worktree = Path(temp_dir) / "worktree"
+            worktree.mkdir()
+            rec = registry.GoalRecord(
+                repo_root, "repo", "s1", "s1", "main", "", Path("/tmp/goal.md"), "", False,
+                worktree_path=str(worktree),
+            )
+            self.assertEqual(tui.resolve_btw_workdir(rec), worktree)
+
+            rec.worktree_path = str(worktree / "missing")
+            self.assertEqual(tui.resolve_btw_workdir(rec), repo_root)
+            rec.worktree_path = ""
+            self.assertEqual(tui.resolve_btw_workdir(rec), repo_root)
+
+    def test_prompt_feedback_submit_empty_and_escape(self) -> None:
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        with patch.object(tui.curses, "curs_set"):
+            for keys, expected in [("修复\n", "修复"), ("\n", ""), ("取消\x1b", None)]:
+                with self.subTest(keys=keys):
+                    screen.get_wch.side_effect = list(keys)
+                    self.assertEqual(tui._prompt_feedback(screen), expected)
 
     def test_build_bottom_lines_wraps_long_pause_reasons(self) -> None:
         dummy_path = Path("/tmp/goal.md")

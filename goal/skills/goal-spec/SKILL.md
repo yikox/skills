@@ -11,7 +11,7 @@ description: 根据需求讨论结果生成标准 goal 文档（docs/goals/<slug
 
 1. **确定 `slug`**：用简短英文 kebab-case 命名（如 `topbar-button-redesign`、`export-csv-flow`）。
 2. **检查冲突**：目标路径为 `docs/goals/<slug>/goal.md`。若同名目录或归档已存在，先询问用户是更新还是换名，不静默覆盖。
-3. **探测基线分支**：识别仓库默认主分支（如 `main` 或 `master`），填入 `base_branch`。
+3. **确定基线分支**：用户指定的基线优先。当前处于未归档父目标的分支或 worktree 时，默认沿用 `base_branch: goal/<parent>`，在父 worktree 起草。其他情况下沿用当前开发分支，无明确基线时使用仓库主干。
 
 ## 文档格式契约
 
@@ -40,6 +40,8 @@ created: YYYY-MM-DD
 **交付态验收方式**：（明确做到什么状态才能通知用户完成——例如：完成前端构建/App 打包或启动服务预览，实测确认页面布局、交互与核心流程正常可用，并附上可直接访问/运行的方式。）
 ```
 
+子目标将 `base_branch` 写为 `goal/<parent>`。
+
 ## 去实现化自检（落盘前必做）
 
 写入前检查全文，确保**不替后续开发做内部技术决策**：
@@ -50,4 +52,4 @@ created: YYYY-MM-DD
 
 ## 交接
 
-落盘后向用户展示 `docs/goals/<slug>/goal.md` 路径与核心验收点，确认后告知可直接调用 `goal-run` 进入全自动脱手交付。
+落盘后向用户展示 `docs/goals/<slug>/goal.md` 路径、基线分支与核心验收点。确认后告知可调用 `goal-run`；主干目标默认在独立审稿通过后等待人工验收，子目标则在审稿通过后合入父目标分支。

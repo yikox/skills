@@ -18,11 +18,12 @@ STATUS_LABELS = {
     "reviewing": "审稿中",
     "fixing": "修复中",
     "supervising": "管理员裁决",
+    "awaiting_human": "待人工验收",
     "paused": "暂停待处理",
     "archived": "已归档",
 }
 
-ACTIVE_STATUSES = {"idle", "running", "reviewing", "fixing", "supervising", "paused"}
+ACTIVE_STATUSES = {"idle", "running", "reviewing", "fixing", "supervising", "paused", "awaiting_human"}
 
 
 @dataclass
@@ -232,26 +233,30 @@ def _build_record(repo_root: Path, goal_file: Path, is_archived: bool) -> GoalRe
 
 def discover_repo_goals(repo_root: Path, include_archived: bool = False) -> list[GoalRecord]:
     """扫描单个仓库内的活跃或归档 goal.md。"""
-    goals_dir = repo_root / "docs" / "goals"
-    if not goals_dir.is_dir():
-        return []
     records: list[GoalRecord] = []
-    for child in sorted(goals_dir.iterdir()):
-        if not child.is_dir() or child.name == "archive":
-            continue
-        gf = child / "goal.md"
-        if gf.is_file():
-            records.append(_build_record(repo_root, gf, is_archived=False))
-
+    seen = set()
+    # 父分支内起草的子目标与主工作区共用仓库身份，忽略从基线继承的文档副本。
+    roots = [repo_root, *sorted((repo_root / ".git" / "goal-worktrees").glob("*"))]
+    for root in roots:
+        goals = root / "docs" / "goals"
+        for gf in sorted(goals.glob("*/goal.md")):
+            if gf.parent.name == "archive" or not gf.is_file():
+                continue
+            rec = _build_record(repo_root, gf, is_archived=False)
+            if root != repo_root and rec.base_branch != f"goal/{root.name}":
+                continue
+            if rec.slug not in seen and rec.status != "archived":
+                seen.add(rec.slug)
+                records.append(rec)
     if include_archived:
-        arch_dir = goals_dir / "archive"
-        if arch_dir.is_dir():
-            for child in sorted(arch_dir.iterdir(), reverse=True):
-                if not child.is_dir():
+        for root in roots:
+            for gf in sorted((root / "docs/goals/archive").glob("*/goal.md"), reverse=True):
+                rec = _build_record(repo_root, gf, is_archived=True)
+                if root != repo_root and rec.base_branch != f"goal/{root.name}":
                     continue
-                gf = child / "goal.md"
-                if gf.is_file():
-                    records.append(_build_record(repo_root, gf, is_archived=True))
+                if rec.slug not in seen:
+                    seen.add(rec.slug)
+                    records.append(rec)
     return records
 
 
@@ -267,6 +272,6 @@ def discover_all_goals(cwd: Path | None = None, include_archived: bool = False) 
     for repo in repos:
         all_records.extend(discover_repo_goals(repo, include_archived=include_archived))
 
-    priority = {"paused": 0, "running": 1, "reviewing": 1, "fixing": 1, "supervising": 1, "idle": 2, "archived": 3}
+    priority = {"awaiting_human": 0, "paused": 0, "running": 1, "reviewing": 1, "fixing": 1, "supervising": 1, "idle": 2, "archived": 3}
     all_records.sort(key=lambda r: (priority.get(r.status, 9), r.repo_name, r.slug))
     return all_records

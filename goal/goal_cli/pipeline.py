@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import re
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -107,25 +109,130 @@ def _pause_with_reasons(
     return 2
 
 
+def launch_worker(rec: registry.GoalRecord, feedback: str = "") -> str:
+    """先登记状态再启动，避免快速结束的 worker 被覆盖。"""
+    root, slug = rec.repo_root, rec.slug
+    previous = registry.load_run_state(root, slug)
+    if rec.status not in ("idle", "paused") and not feedback:
+        return rec.tmux_session
+    _base_root(rec)
+    session = tmux_ops.build_session_name(slug)
+    if tmux_ops.has_session(session):
+        # 老会话可能留在交互 shell，不能杀掉用户的现场。
+        session += datetime.now().strftime("-%H%M%S%f")
+    updates = {
+        "tmux_session": session,
+        "status": "fixing" if feedback else "running",
+        "pending_feedback": feedback,
+        "resume_paused": rec.status == "paused",
+    }
+    registry.save_run_state(root, slug, updates)
+    try:
+        script = Path(__file__).resolve().parent.parent / "bin/goal"
+        tmux_ops.start_detached_session(session, root, ["python3", str(script), "_worker", str(root), slug])
+    except Exception:
+        registry.save_run_state(root, slug, {key: previous.get(key) for key in updates})
+        raise
+    return session
+
+
+def _base_root(rec: registry.GoalRecord) -> Path:
+    if not rec.base_branch.startswith("goal/"):
+        return rec.repo_root
+    parent = rec.base_branch.split("/", 1)[1]
+    active = registry.discover_repo_goals(rec.repo_root)
+    if parent == rec.slug or not any(g.slug == parent for g in active):
+        raise RuntimeError(f"未找到活跃父目标 {parent}")
+    path = rec.repo_root / ".git/goal-worktrees" / parent
+    if not (path / ".git").is_file() or git_ops.current_branch(path) != rec.base_branch:
+        raise RuntimeError(f"父目标 {parent} 的工作区缺失或分支不匹配")
+    return path
+
+
+def _finish(rec: registry.GoalRecord) -> str:
+    root, slug = rec.repo_root, rec.slug
+    branch = f"goal/{slug}"
+    children = [g.slug for g in registry.discover_repo_goals(root) if g.base_branch == branch]
+    if children:
+        raise RuntimeError("请先完成或清理未归档的子目标：" + "、".join(children))
+    base = _base_root(rec)
+    state = registry.load_run_state(root, slug)
+    if not rec.pr_number or state.get("base_branch", rec.base_branch) != rec.base_branch:
+        raise RuntimeError(f"{slug} 缺少 PR 或目标基线已变化，请核对后重试")
+    if not rec.worktree_path:
+        raise RuntimeError(f"{slug} 缺少隔离工作区路径")
+    worktree = Path(rec.worktree_path)
+    git_ops.check_goal_worktree(worktree, slug)
+    merged = git_ops.merge_pr(worktree, base, rec.base_branch, branch, rec.pr_number)
+    git_ops.verify_merge(worktree, base, rec.pr_number, rec.base_branch)
+    archive = git_ops.archive_goal(
+        repo_root=base, slug=slug, base_branch=rec.base_branch,
+        pr_ref=rec.pr_url or rec.pr_number, merged_commit=merged,
+        review_rounds=state.get("review_round", 0), fix_rounds=state.get("fix_round", 0),
+        delivery_summary="交付态验收与独立审稿全部通过",
+        worktree_path=worktree, goal_path=rec.goal_path,
+    )
+    message = f"{slug} 已合并 ({merged}) 并归档至 {archive.name}"
+    registry.save_run_state(root, slug, {"status": "archived", "current_role": "archive", "current_cli": "", "current_model": ""})
+    registry.append_event(root, slug, "archive", message)
+    notify.send_notification(f"goal 已完成归档: {slug}", message)
+    return message
+
+
+@contextmanager
+def _repo_lock(repo_root: Path):
+    # checkout 会替换 HEAD 文件，使用独立文件保证等待者始终锁定同一 inode。
+    with (repo_root / ".git" / "goal-finish.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def human_action(repo_root: Path, slug: str | None, feedback: str | None = None) -> str:
+    """CLI 与看板共用验收入口，串行复核状态和执行动作。"""
+    with _repo_lock(repo_root):
+        goals = registry.discover_repo_goals(repo_root, include_archived=True)
+        if not slug:
+            waiting = [g for g in goals if g.status == "awaiting_human"]
+            if len(waiting) != 1:
+                names = "、".join(g.slug for g in waiting)
+                raise RuntimeError(f"多个待人工验收目标，请指定 slug：{names}" if names else "当前仓库没有待人工验收目标")
+            slug = waiting[0].slug
+        rec = next((g for g in goals if g.slug == slug), None)
+        if not rec or rec.status != "awaiting_human":
+            label = rec.status_label if rec else "未找到目标"
+            raise RuntimeError(f"{slug} 当前状态为{label}，仅待人工验收的目标可合并或反馈")
+        if feedback is None:
+            return _finish(rec)
+        if not feedback.strip():
+            return "反馈为空，已取消"
+        if (not rec.pr_number or not rec.worktree_path or not (Path(rec.worktree_path) / ".git").is_file()
+                or git_ops.current_branch(Path(rec.worktree_path)) != f"goal/{slug}"):
+            raise RuntimeError(f"{slug} 缺少原工作区或 PR，无法打回")
+        launch_worker(rec, feedback.strip())
+        return f"{slug} 已提交反馈，后台修复与重审已启动"
+
+
 def run_pipeline(repo_root: Path, slug: str) -> int:
     """执行单个 goal 的完整后台流水线。"""
-    goal_file = repo_root / "docs" / "goals" / slug / "goal.md"
-    if not goal_file.is_file():
-        raise FileNotFoundError(f"未找到目标文档: {goal_file}")
-
-    goal_text = goal_file.read_text(encoding="utf-8")
-    meta = registry.parse_frontmatter(goal_text)
-    base_branch = meta.get("base_branch") or "main"
-    title = meta.get("title") or slug
+    rec = next((g for g in registry.discover_repo_goals(repo_root) if g.slug == slug), None)
+    if not rec:
+        raise FileNotFoundError(f"未找到目标文档: {slug}")
+    if rec.status == "awaiting_human":
+        raise RuntimeError("目标待人工验收，请使用 accept 或 feedback")
+    _base_root(rec)
+    goal_text = rec.goal_content
+    base_branch = rec.base_branch
+    title = rec.title
     branch = f"goal/{slug}"
 
     cfg = cfg_mod.load_config(repo_root)
     roles = cfg.get("roles", {})
     max_sup = int(cfg.get("max_supervisor_interventions") or 5)
-    session_name = tmux_ops.build_session_name(slug)
+    session_name = rec.tmux_session
 
     prev_state = registry.load_run_state(repo_root, slug)
-    was_paused = prev_state.get("status") == "paused"
+    was_paused = prev_state.get("status") == "paused" or prev_state.get("resume_paused")
+    feedback = prev_state.get("pending_feedback") or ""
     prev_pause_reasons = [str(x) for x in prev_state.get("pause_reasons", [])]
     supervisor_count = int(prev_state.get("supervisor_count") or 0)
 
@@ -136,7 +243,9 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
         {
             "tmux_session": session_name,
             "worktree_path": str(worktree),
+            "base_branch": base_branch,
             "pause_reasons": [],
+            "resume_paused": False,
             "started_at": prev_state.get("started_at") or datetime.now().isoformat(timespec="seconds"),
         },
     )
@@ -230,7 +339,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
     # 若从已创建 PR 的 paused 状态恢复（用户已调整 goal.md），先按最新目标文档执行一次修复再重审；
     # 若上次是因为审稿/管理员 CLI 工具故障暂停，则跳过修复直接重审
     is_cli_error_pause = any("CLI (" in r and "执行失败" in r for r in prev_pause_reasons)
-    if not already_merged_sha and was_paused and pr_number and not is_cli_error_pause:
+    if not already_merged_sha and pr_number and (feedback or (was_paused and not is_cli_error_pause)):
         fix_round += 1
         _set_stage(
             repo_root,
@@ -238,7 +347,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
             "fixing",
             "fix",
             fix_cfg,
-            "根据更新后的 goal.md 执行恢复修复",
+            f"人工反馈：{feedback}" if feedback else "根据更新后的 goal.md 执行恢复修复",
             extra_state={"review_round": review_round, "fix_round": fix_round},
         )
         resume_prompt = (
@@ -247,6 +356,11 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
             f"此前暂停原因：\n" + "\n".join(prev_pause_reasons) + "\n\n"
             f"规范：\n{_load_prompt('fix')}\n"
         )
+        if feedback:
+            resume_prompt = (
+                f"请按本轮人工反馈修复并复验：{feedback}\n\n目标文档：\n{goal_text}\n"
+                f"规范：\n{_load_prompt('fix')}\n"
+            )
         rc_resume, resume_out = runners.run_role("fix", fix_cfg, worktree, resume_prompt, readonly=False)
         if rc_resume != 0:
             return _pause_with_reasons(
@@ -256,9 +370,11 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
                 [f"恢复修复失败：{resume_out[:120]}"],
                 supervisor_count,
             )
-        fix_sha = git_ops.commit_all(worktree, f"[bugfix] 按更新后的 goal.md 修复 {slug}")
+        reason = "人工反馈" if feedback else "更新后的 goal.md"
+        fix_sha = git_ops.commit_all(worktree, f"[bugfix] 按{reason}修复 {slug}")
         git_ops.push_branch(worktree, branch)
-        git_ops.comment_pr(worktree, pr_number, f"已按更新后的 goal.md 完成恢复修复（{fix_sha or 'clean'}）。")
+        git_ops.comment_pr(worktree, pr_number, f"已按{reason}完成恢复修复（{fix_sha or 'clean'}）。")
+        registry.save_run_state(repo_root, slug, {"pending_feedback": ""})
 
     while not already_merged_sha:
         review_round += 1
@@ -281,6 +397,8 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
             f"目标文档：\n{goal_text}\n\n"
             f"变更 Diff：\n{diff_text}"
         )
+        if feedback:
+            review_prompt += f"\n请同时核验本轮人工反馈：{feedback}"
         rc_rev, rev_out = runners.run_role("review", review_cfg, worktree, review_prompt, readonly=True)
         if rc_rev != 0 or rev_out.lstrip().startswith("jetski: no output produced"):
             return _pause_with_reasons(
@@ -384,27 +502,20 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
         git_ops.push_branch(worktree, branch)
         git_ops.comment_pr(worktree, pr_number, f"第 {fix_round} 轮修复已推送（{fix_sha or 'clean'}）：\n\n{fix_out[:1500]}")
 
-    # 3. 自动合并 PR 与归档
-    merged_sha = already_merged_sha or git_ops.merge_pr(worktree, repo_root, base_branch, branch, pr_number)
-    arch_dir = git_ops.archive_goal(
-        repo_root=repo_root,
-        slug=slug,
-        base_branch=base_branch,
-        pr_ref=pr_url or pr_number,
-        merged_commit=merged_sha,
-        review_rounds=review_round,
-        fix_rounds=fix_round,
-        delivery_summary="交付态验收与独立审稿全部通过",
-        worktree_path=worktree,
-    )
-    _set_stage(
-        repo_root,
-        slug,
-        "archived",
-        "archive",
-        dev_cfg,
-        f"PR 已合并 ({merged_sha}) 并归档至 {arch_dir.name}",
-    )
-    notify.send_notification(f"goal 已完成归档: {slug}", f"PR {pr_number} 已合并，归档于 {arch_dir.name}")
-    print(f"\n[goal] 目标 {slug} 已完成交付并归档至: {arch_dir}")
+    # 只有叠栈目标或显式启用自动合并时才跳过人工验收。
+    if already_merged_sha or base_branch.startswith("goal/") or cfg.get("auto_merge") is True:
+        try:
+            with _repo_lock(repo_root):
+                current = next((g for g in registry.discover_repo_goals(repo_root) if g.slug == slug), None)
+                if current is None:
+                    if registry.load_run_state(repo_root, slug).get("status") == "archived":
+                        return 0
+                    raise RuntimeError(f"未找到活跃目标 {slug}")
+                print(_finish(current))
+        except RuntimeError as exc:
+            return _pause_with_reasons(repo_root, slug, {}, [str(exc)], supervisor_count)
+    else:
+        message = "审稿通过，请体验后使用 goal accept 合并或 goal feedback 打回"
+        _set_stage(repo_root, slug, "awaiting_human", "human", {}, message)
+        notify.send_notification(f"goal 待人工验收: {slug}", message)
     return 0

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from goal_cli import config as cfg_mod
-from goal_cli import git_ops, pipeline, registry, tmux_ops, tui
+from goal_cli import git_ops, pipeline, registry, tui
 
 
 def _cmd_run(slug_arg: str | None) -> int:
@@ -38,22 +38,9 @@ def _cmd_run(slug_arg: str | None) -> int:
         print(f"错误：未找到目标 docs/goals/{target_slug}/goal.md", file=sys.stderr)
         return 1
 
-    session_name = tmux_ops.build_session_name(target_slug)
-    if tmux_ops.has_session(session_name):
-        print(f"任务已在后台运行中（tmux 会话: {session_name}），运行 `goal` 可打开看板进入现场。")
-        return 0
-
-    bin_path = str(Path(__file__).resolve().parent.parent / "bin" / "goal")
-    tmux_ops.start_detached_session(
-        session_name=session_name,
-        cwd=repo_root,
-        command=["python3", bin_path, "_worker", str(repo_root), target_slug],
-    )
-    registry.save_run_state(
-        repo_root,
-        target_slug,
-        {"status": "running", "tmux_session": session_name},
-    )
+    if matched[0].status == "awaiting_human":
+        raise RuntimeError("目标待人工验收，请使用 goal accept 或 goal feedback")
+    session_name = pipeline.launch_worker(matched[0])
     print(f"已启动后台脱手执行：{target_slug}")
     print(f"tmux 会话：{session_name}（运行 `goal` 打开看板查看进度或按 Enter 钻入实时现场）")
     return 0
@@ -89,6 +76,12 @@ def main(argv: list[str] | None = None) -> int:
     p_run = sub.add_parser("run", help="在后台 tmux 会话中启动或继续执行指定 goal")
     p_run.add_argument("slug", nargs="?", help="目标 slug；当前仓库仅有一个活跃目标时可省略")
 
+    accept = sub.add_parser("accept", help="验收通过，合并并归档")
+    accept.add_argument("slug", nargs="?")
+    feedback = sub.add_parser("feedback", help="原地打回修复并重审")
+    feedback.add_argument("slug", nargs="?")
+    feedback.add_argument("message")
+
     p_cfg = sub.add_parser("config", help="查看或修改分角色 CLI 与模型配置")
     p_cfg_sub = p_cfg.add_subparsers(dest="config_action")
     p_cfg_sub.add_parser("show", help="显示当前生效配置")
@@ -111,10 +104,20 @@ def main(argv: list[str] | None = None) -> int:
             registry.register_repo(repo_root)
         return tui.run_tui(cwd=repo_root or cwd)
 
-    if args.command == "run":
-        return _cmd_run(args.slug)
-    if args.command == "config":
-        return _cmd_config(args)
-    if args.command == "_worker":
-        return pipeline.run_pipeline(Path(args.repo_root).resolve(), args.slug)
-    return 2
+    try:
+        if args.command in ("accept", "feedback"):
+            root = git_ops.get_repo_root()
+            if not root:
+                raise RuntimeError("请在 Git 仓库内执行验收操作")
+            print(pipeline.human_action(root, args.slug, getattr(args, "message", None)))
+            return 0
+        if args.command == "run":
+            return _cmd_run(args.slug)
+        if args.command == "config":
+            return _cmd_config(args)
+        if args.command == "_worker":
+            return pipeline.run_pipeline(Path(args.repo_root).resolve(), args.slug)
+        return 2
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 1

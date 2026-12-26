@@ -184,6 +184,29 @@ class TestTuiHelpers(unittest.TestCase):
         self.assertIn("交付成果摘要", lines[0][0])
         self.assertIn("关联 PR", "\n".join(text for text, _ in lines))
 
+    def test_build_bottom_lines_renders_human_checklist_for_awaiting_human(self) -> None:
+        rec = registry.GoalRecord(
+            Path("/tmp/a"),
+            "a",
+            "s1",
+            "t1",
+            "main",
+            "",
+            Path("/tmp/goal.md"),
+            "",
+            False,
+            status="awaiting_human",
+            human_checklist=["检查视觉排版", "完成 OAuth 登录"],
+            events=[{"ts": "22:10", "role": "review", "message": "待签收"}],
+        )
+        lines = tui.build_bottom_lines(rec, 80)
+        joined = "\n".join(text for text, _ in lines)
+        self.assertEqual(lines[0][1], "awaiting_human")
+        self.assertIn("[m]", lines[0][0])
+        self.assertIn("[f]", lines[0][0])
+        self.assertIn("检查视觉排版", joined)
+        self.assertIn("完成 OAuth 登录", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

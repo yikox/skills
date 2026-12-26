@@ -49,6 +49,7 @@ class GoalRecord:
     worktree_path: str = ""
     supervisor_count: int = 0
     pause_reasons: list[str] = field(default_factory=list)
+    human_checklist: list[str] = field(default_factory=list)
     events: list[dict[str, str]] = field(default_factory=list)
     updated_at: str = ""
 
@@ -226,6 +227,7 @@ def _build_record(repo_root: Path, goal_file: Path, is_archived: bool) -> GoalRe
         worktree_path=str(state.get("worktree_path") or ""),
         supervisor_count=int(state.get("supervisor_count") or 0),
         pause_reasons=[str(x) for x in state.get("pause_reasons", [])],
+        human_checklist=[str(x) for x in state.get("human_checklist", [])],
         events=load_events(repo_root, slug),
         updated_at=str(state.get("updated_at") or ""),
     )

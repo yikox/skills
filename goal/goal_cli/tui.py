@@ -174,6 +174,12 @@ def build_bottom_lines(rec: registry.GoalRecord, width: int) -> list[tuple[str, 
     """构造右侧下半区的折行内容（置顶展示暂停原因或归档交付成果摘要，以及倒序动态）。"""
     safe_w = max(12, width)
     lines: list[tuple[str, str]] = []
+    if rec.status == "awaiting_human" and rec.human_checklist:
+        for line in wrap_text("🟣 待人工签收清单（按 [m] 合并归档 / [f] 反馈打回）：", safe_w):
+            lines.append((line, "awaiting_human"))
+        for idx, item in enumerate(rec.human_checklist, 1):
+            for line in wrap_text(f"  {idx}. {item}", safe_w):
+                lines.append((line, "awaiting_human"))
     if rec.status == "paused" and rec.pause_reasons:
         for line in wrap_text("⚠ 暂停原因 / 管理员建议：", safe_w):
             lines.append((line, "paused"))

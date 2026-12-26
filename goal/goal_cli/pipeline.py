@@ -18,8 +18,13 @@ PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 DEV_EXECUTION_RULES = """\
 1. 校验目标文档：读取 goal.md，确认最终形态、AC-* 验收标准与交付态验收方式清晰无歧义；若存在核心缺失或歧义，立即非零退出并明确指出需要修改 goal.md 的具体点。
 2. 最简可靠实现：严格对齐 goal.md 的“最终形态与体验”，优先复用仓库现有组件、样式体系与架构，保持改动简洁聚焦。
-3. 自动化测试与交付态实测验收：为新增逻辑与关键边界编写或更新测试，跑通构建、lint 与测试套件；严格按 goal.md 中的交付态验收方式执行真实验证，逐条核对 AC-*。
+3. 自动化测试与交付态实测验收：为新增逻辑与关键边界编写或更新测试，跑通构建、lint 与测试套件；严格按 goal.md 中的交付态验收方式执行真实验证，逐条核对 AC-*。若 goal.md 包含“人工签收项”，需确保对应功能实现、单元/集成测试与可交付产物就绪，无需尝试突破无头环境权限限制。
 4. 职责边界：只负责在当前 worktree 中完成代码实现、测试与交付态验收；不要自行执行 `goal run`、提交 PR 或归档，提交与后续审修、合并、归档由外层流水线自动接管。"""
+
+SUPERVISOR_OUTPUT_RULES = """\
+输出规范：
+- 末尾必须明确给出 `DECISION: RETRY_EXECUTION`（附 `GUIDANCE:`）或 `DECISION: PAUSE_FOR_HUMAN`（附 `REASON:`）。
+- 当需要暂停等人工介入时，`REASON:` 只写 1–2 句直接可执行的话：写清需要用户手动做什么（如关闭某个正在运行的应用、完成授权或修改 goal.md 哪一点），以及完成后继续运行 `goal run` 会接着做什么；严禁写“本轮并非执行侧未改到位”“自动化流水线客观不可继续”这类定性解释或背景废话。"""
 
 
 def _load_prompt(name: str) -> str:
@@ -30,9 +35,11 @@ def _load_prompt(name: str) -> str:
 
 
 def _parse_verdict(text: str) -> str:
-    m = re.search(r"VERDICT:\s*(APPROVE|REQUEST_CHANGES|BLOCKED_HUMAN)", text)
+    m = re.search(r"VERDICT:\s*(APPROVE|AWAITING_HUMAN|REQUEST_CHANGES|BLOCKED_HUMAN)", text)
     if m:
         return m.group(1)
+    if "AWAITING_HUMAN" in text:
+        return "AWAITING_HUMAN"
     if "APPROVE" in text and "REQUEST_CHANGES" not in text:
         return "APPROVE"
     if "BLOCKED_HUMAN" in text:
@@ -40,19 +47,53 @@ def _parse_verdict(text: str) -> str:
     return "REQUEST_CHANGES"
 
 
+def _extract_human_checklist(text: str) -> list[str]:
+    """从审稿输出中提取人工签收清单（HUMAN_CHECKLIST 或对应小节列表项）。"""
+    items: list[str] = []
+    in_section = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("HUMAN_CHECKLIST:") or re.match(
+            r"^#{2,3}\s*(人工签收清单|待人工核验|待人工签收)", stripped
+        ):
+            in_section = True
+            after = stripped.split(":", 1)[1].strip() if stripped.startswith("HUMAN_CHECKLIST:") else ""
+            if after:
+                items.append(after)
+            continue
+        if in_section:
+            if stripped.startswith(("## ", "### ", "VERDICT:")):
+                break
+            m = re.match(r"^(?:[-*]|\d+\.)\s+(.+)$", stripped)
+            if m:
+                items.append(m.group(1).strip())
+    return items or ["自动验收与审稿已通过，请按 goal.md 核验人工签收项后执行 goal accept 放行合并"]
+
+
 def _parse_supervisor_decision(text: str) -> tuple[str, list[str]]:
-    decision = "PAUSE_FOR_GOAL_UPDATE"
-    m = re.search(r"DECISION:\s*(RETRY_EXECUTION|PAUSE_FOR_GOAL_UPDATE)", text)
+    decision = "PAUSE_FOR_HUMAN"
+    m = re.search(r"DECISION:\s*(RETRY_EXECUTION|PAUSE_FOR_HUMAN|PAUSE_FOR_GOAL_UPDATE)", text)
     if m:
-        decision = m.group(1)
+        decision = "RETRY_EXECUTION" if m.group(1) == "RETRY_EXECUTION" else "PAUSE_FOR_HUMAN"
 
     reasons: list[str] = []
+    in_tag = False
     for line in text.splitlines():
         stripped = line.strip()
-        if stripped.startswith(("GUIDANCE:", "REASON:", "REASONS:", "- ")):
-            cleaned = re.sub(r"^(GUIDANCE|REASON|REASONS):\s*", "", stripped).lstrip("- ").strip()
+        if stripped.startswith(("GUIDANCE:", "REASON:", "REASONS:")):
+            in_tag = True
+            cleaned = re.sub(r"^(GUIDANCE|REASON|REASONS):\s*", "", stripped).strip()
             if cleaned:
                 reasons.append(cleaned)
+            continue
+        if in_tag and stripped.startswith(("- ", "* ")):
+            cleaned = stripped[2:].strip()
+            if cleaned:
+                reasons.append(cleaned)
+        elif in_tag and stripped and not stripped.startswith("DECISION:"):
+            reasons.append(stripped)
+        elif in_tag and not stripped:
+            in_tag = False
     if not reasons and text.strip():
         reasons.append(text.strip().splitlines()[-1][:200])
     return decision, reasons
@@ -173,7 +214,11 @@ def _finish(rec: registry.GoalRecord) -> str:
         worktree_path=worktree, goal_path=rec.goal_path,
     )
     message = f"{slug} 已合并 ({merged}) 并归档至 {archive.name}"
-    registry.save_run_state(root, slug, {"status": "archived", "current_role": "archive", "current_cli": "", "current_model": ""})
+    registry.save_run_state(
+        root,
+        slug,
+        {"status": "archived", "current_role": "archive", "current_cli": "", "current_model": "", "human_checklist": []},
+    )
     registry.append_event(root, slug, "archive", message)
     notify.send_notification(f"goal 已完成归档: {slug}", message)
     return message
@@ -237,6 +282,9 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
     supervisor_count = int(prev_state.get("supervisor_count") or 0)
 
     worktree = git_ops.ensure_worktree(repo_root, slug, base_branch)
+    wt_goal_file = worktree / "docs" / "goals" / slug / "goal.md"
+    if wt_goal_file.is_file() and wt_goal_file.read_text(encoding="utf-8") != goal_text:
+        wt_goal_file.write_text(goal_text, encoding="utf-8")
     registry.save_run_state(
         repo_root,
         slug,
@@ -245,6 +293,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
             "worktree_path": str(worktree),
             "base_branch": base_branch,
             "pause_reasons": [],
+            "human_checklist": [],
             "resume_paused": False,
             "started_at": prev_state.get("started_at") or datetime.now().isoformat(timespec="seconds"),
         },
@@ -290,9 +339,8 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
             sup_cfg = roles.get("supervisor", {})
             _set_stage(repo_root, slug, "supervising", "supervisor", sup_cfg, "开发/验收受阻，管理员介入诊断")
             sup_prompt = (
-                f"你是管理员(Supervisor)。开发阶段失败，请判断是执行侧问题还是 goal.md 本身问题。\n"
-                f"必须在输出末尾给出 `DECISION: RETRY_EXECUTION` 或 `DECISION: PAUSE_FOR_GOAL_UPDATE`，"
-                f"并附 `GUIDANCE:` 或 `REASON:`。\n\n目标文档：\n{goal_text}\n\n失败输出：\n{dev_out}"
+                f"你是管理员(Supervisor)。开发阶段失败，请判断是执行侧问题还是需人工介入（环境依赖、工具授权或 goal.md 本身问题）。\n"
+                f"{SUPERVISOR_OUTPUT_RULES}\n\n目标文档：\n{goal_text}\n\n失败输出：\n{dev_out}"
             )
             rc_sup, sup_out = runners.run_role("supervisor", sup_cfg, worktree, sup_prompt, readonly=True)
             if rc_sup != 0 or sup_out.lstrip().startswith("jetski: no output produced"):
@@ -304,7 +352,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
                     supervisor_count,
                 )
             decision, reasons = _parse_supervisor_decision(sup_out)
-            if decision == "PAUSE_FOR_GOAL_UPDATE":
+            if decision != "RETRY_EXECUTION":
                 return _pause_with_reasons(repo_root, slug, sup_cfg, reasons, supervisor_count)
 
             supervisor_count += 1
@@ -392,7 +440,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
         review_prompt = (
             f"你是独立只读审稿人（第 {review_round} 轮，commit {head_sha}）。\n"
             f"请严格按以下规范审查目标达成度、风险、代码整洁度与交付态验收证据，"
-            f"并在输出末尾明确写出 `VERDICT: APPROVE`、`VERDICT: REQUEST_CHANGES` 或 `VERDICT: BLOCKED_HUMAN`。\n\n"
+            f"并在输出末尾明确写出 `VERDICT: APPROVE`、`VERDICT: AWAITING_HUMAN`、`VERDICT: REQUEST_CHANGES` 或 `VERDICT: BLOCKED_HUMAN`。\n\n"
             f"规范：\n{_load_prompt('review')}\n\n"
             f"目标文档：\n{goal_text}\n\n"
             f"变更 Diff：\n{diff_text}"
@@ -424,12 +472,27 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
             _set_stage(repo_root, slug, "reviewing", "review", review_cfg, f"第 {review_round} 轮审核通过 (APPROVE)")
             break
 
+        if verdict == "AWAITING_HUMAN":
+            checklist = _extract_human_checklist(rev_out)
+            message = f"自动审稿通过，待人工签收（{len(checklist)} 项）；请核验后使用 goal accept 合并或 goal feedback 打回"
+            _set_stage(
+                repo_root,
+                slug,
+                "awaiting_human",
+                "review",
+                review_cfg,
+                message,
+                extra_state={"human_checklist": checklist, "pause_reasons": []},
+            )
+            notify.send_notification(f"goal 待人工签收: {slug}", checklist[0])
+            return 0
+
         if verdict == "BLOCKED_HUMAN" or consecutive_request_changes >= 1:
             _set_stage(repo_root, slug, "supervising", "supervisor", sup_cfg, "审稿出现阻塞或未收敛，管理员裁决中")
             sup_prompt = (
                 f"你是管理员(Supervisor)。第 {review_round} 轮审稿裁决为 {verdict}。\n"
-                f"请判定是执行侧未改到位（输出 `DECISION: RETRY_EXECUTION` + `GUIDANCE:`），"
-                f"还是 goal.md 歧义/不可行（输出 `DECISION: PAUSE_FOR_GOAL_UPDATE` + `REASON:`）。\n\n"
+                f"请判定是执行侧未改到位，还是需要人工介入（环境/权限硬阻塞或 goal.md 歧义）。\n"
+                f"{SUPERVISOR_OUTPUT_RULES}\n\n"
                 f"目标文档：\n{goal_text}\n\n审稿意见：\n{rev_out}"
             )
             rc_sup, sup_out = runners.run_role("supervisor", sup_cfg, worktree, sup_prompt, readonly=True)
@@ -442,7 +505,7 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
                     supervisor_count,
                 )
             decision, reasons = _parse_supervisor_decision(sup_out)
-            if decision == "PAUSE_FOR_GOAL_UPDATE":
+            if decision != "RETRY_EXECUTION":
                 return _pause_with_reasons(repo_root, slug, sup_cfg, reasons, supervisor_count)
 
             supervisor_count += 1

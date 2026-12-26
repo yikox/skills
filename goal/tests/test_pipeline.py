@@ -388,6 +388,67 @@ class TestPipelineEndToEnd(unittest.TestCase):
         self.assertEqual(self._cli_in_repo(repo, ["accept", "demo-stack-parent"]), 0)
         self.assertEqual(registry.load_run_state(repo, "demo-stack-parent")["status"], "archived")
 
+    def test_awaiting_human_verdict_pauses_even_with_auto_merge_and_accept_finishes(self) -> None:
+        config.set_config_value("auto_merge", "true")
+        repo = self._init_repo_with_goal("demo-human-verdict")
+
+        def execute(role, cfg, cwd, prompt, readonly):
+            if role == "dev":
+                (cwd / "app.txt").write_text("v1\n", encoding="utf-8")
+                return 0, "dev ok"
+            if role == "review":
+                return 0, (
+                    "### 人工签收清单\n"
+                    "- 检查中文 IME 候选窗位置\n"
+                    "- 完成 GitHub OAuth 登录\n\n"
+                    "VERDICT: AWAITING_HUMAN\n"
+                )
+            return 0, ""
+
+        with patch("goal_cli.runners.run_role", side_effect=execute):
+            self.assertEqual(pipeline.run_pipeline(repo, "demo-human-verdict"), 0)
+
+        state = registry.load_run_state(repo, "demo-human-verdict")
+        self.assertEqual(state["status"], "awaiting_human")
+        self.assertEqual(
+            state["human_checklist"],
+            ["检查中文 IME 候选窗位置", "完成 GitHub OAuth 登录"],
+        )
+        self.assertEqual(self._cli_in_repo(repo, ["accept", "demo-human-verdict"]), 0)
+        final_state = registry.load_run_state(repo, "demo-human-verdict")
+        self.assertEqual(final_state["status"], "archived")
+        self.assertEqual(final_state["human_checklist"], [])
+
+    def test_parse_supervisor_decision_ignores_preamble_bullets_when_reason_present(self) -> None:
+        sample = (
+            "以下是排查情况：\n"
+            "- 本地测试全部通过\n"
+            "- 安装包已生成\n\n"
+            "DECISION: PAUSE_FOR_HUMAN\n"
+            "REASON: 请先关闭正在运行的 App 后再运行 `goal run`。\n"
+        )
+        decision, reasons = pipeline._parse_supervisor_decision(sample)
+        self.assertEqual(decision, "PAUSE_FOR_HUMAN")
+        self.assertEqual(reasons, ["请先关闭正在运行的 App 后再运行 `goal run`。"])
+
+    def test_resume_syncs_updated_goal_md_to_worktree(self) -> None:
+        repo = self._init_repo_with_goal("demo-sync-goal")
+        os.environ["GOAL_TEST_SCENARIO"] = "supervisor_pause_goal_update"
+        self.assertEqual(pipeline.run_pipeline(repo, "demo-sync-goal"), 2)
+
+        gf = repo / "docs" / "goals" / "demo-sync-goal" / "goal.md"
+        gf.write_text(gf.read_text(encoding="utf-8") + "\n补充说明：错误态显示在顶部\n", encoding="utf-8")
+        wt = Path(registry.load_run_state(repo, "demo-sync-goal")["worktree_path"])
+
+        def execute(role, cfg, cwd, prompt, readonly):
+            if role == "review":
+                return 0, "VERDICT: APPROVE"
+            return 0, "ok"
+
+        with patch("goal_cli.runners.run_role", side_effect=execute):
+            self.assertEqual(pipeline.run_pipeline(repo, "demo-sync-goal"), 0)
+        self.assertIn("补充说明：错误态显示在顶部", (wt / "docs" / "goals" / "demo-sync-goal" / "goal.md").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

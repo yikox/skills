@@ -153,6 +153,20 @@ def goal_tree_prefix(rec: registry.GoalRecord, records: Sequence[registry.GoalRe
     return ("  " * max(0, depth - 1) + "└─ ") if depth else ""
 
 
+def format_goal_list_lines(
+    item: registry.GoalRecord,
+    records: Sequence[registry.GoalRecord],
+    is_sel: bool,
+) -> tuple[str, str]:
+    """构造左侧目标列表单个条目的两行显示文本（子目标两行整体缩进）。"""
+    icon = STATUS_ICONS.get(item.status, "⚪")
+    tree_prefix = goal_tree_prefix(item, records)
+    sub_indent = " " * display_width(tree_prefix)
+    line1 = f"{'▸' if is_sel else ' '} {tree_prefix}{icon} {item.repo_name}"
+    line2 = f"    {sub_indent}{item.slug} · {item.status_label}"
+    return (line1, line2)
+
+
 def extract_archive_summary(goal_content: str) -> list[str]:
     """从已归档 goal.md 中提取“## 归档摘要”段落内容。"""
     lines: list[str] = []
@@ -339,10 +353,7 @@ def _draw_screen(
         for i in range(start_idx, min(len(records), start_idx + visible_slots)):
             item = records[i]
             is_sel = i == selected_idx
-            icon = STATUS_ICONS.get(item.status, "⚪")
-            tree_prefix = goal_tree_prefix(item, records)
-            line1 = f"{'▸' if is_sel else ' '} {icon} {item.repo_name}"
-            line2 = f"    {tree_prefix}{item.slug} · {item.status_label}"
+            line1, line2 = format_goal_list_lines(item, records, is_sel)
             row_attr = attrs.get("selected", curses.A_REVERSE) if is_sel else attrs.get(item.status, 0)
             _safe_addstr(stdscr, row_y, 1, line1, list_w - 2, row_attr | (curses.A_BOLD if is_sel else 0))
             _safe_addstr(stdscr, row_y + 1, 1, line2, list_w - 2, row_attr)

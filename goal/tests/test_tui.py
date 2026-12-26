@@ -59,6 +59,16 @@ class TestTuiHelpers(unittest.TestCase):
         self.assertEqual(tui.goal_tree_prefix(child, ordered), "└─ ")
         self.assertEqual(tui.goal_tree_prefix(grandchild, ordered), "  └─ ")
 
+        p_l1, p_l2 = tui.format_goal_list_lines(parent, ordered, is_sel=True)
+        c_l1, c_l2 = tui.format_goal_list_lines(child, ordered, is_sel=False)
+        g_l1, g_l2 = tui.format_goal_list_lines(grandchild, ordered, is_sel=False)
+        self.assertTrue(p_l1.startswith("▸ "))
+        self.assertNotIn("└─ ", p_l1)
+        self.assertTrue(c_l1.startswith("  └─ "))
+        self.assertTrue(c_l2.startswith("       child"))
+        self.assertTrue(g_l1.startswith("    └─ "))
+        self.assertTrue(g_l2.startswith("         grandchild"))
+
     def test_awaiting_human_status_and_footer(self) -> None:
         rec = registry.GoalRecord(
             Path("/tmp/a"), "a", "s1", "t1", "main", "", Path("/tmp/goal.md"), "", False,

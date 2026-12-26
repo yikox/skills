@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import os
 import re
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -158,6 +159,8 @@ def _finish(rec: registry.GoalRecord) -> str:
     state = registry.load_run_state(root, slug)
     if not rec.pr_number or state.get("base_branch", rec.base_branch) != rec.base_branch:
         raise RuntimeError(f"{slug} 缺少 PR 或目标基线已变化，请核对后重试")
+    if not rec.worktree_path:
+        raise RuntimeError(f"{slug} 缺少隔离工作区路径")
     worktree = Path(rec.worktree_path)
     git_ops.check_goal_worktree(worktree, slug)
     merged = git_ops.merge_pr(worktree, base, rec.base_branch, branch, rec.pr_number)
@@ -176,10 +179,17 @@ def _finish(rec: registry.GoalRecord) -> str:
     return message
 
 
+@contextmanager
+def _repo_lock(repo_root: Path):
+    # checkout 会替换 HEAD 文件，使用独立文件保证等待者始终锁定同一 inode。
+    with (repo_root / ".git" / "goal-finish.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def human_action(repo_root: Path, slug: str | None, feedback: str | None = None) -> str:
     """CLI 与看板共用验收入口，串行复核状态和执行动作。"""
-    with (repo_root / ".git" / "HEAD").open("r") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _repo_lock(repo_root):
         goals = registry.discover_repo_goals(repo_root, include_archived=True)
         if not slug:
             waiting = [g for g in goals if g.status == "awaiting_human"]
@@ -195,7 +205,7 @@ def human_action(repo_root: Path, slug: str | None, feedback: str | None = None)
             return _finish(rec)
         if not feedback.strip():
             return "反馈为空，已取消"
-        if (not rec.pr_number or not (Path(rec.worktree_path) / ".git").is_file()
+        if (not rec.pr_number or not rec.worktree_path or not (Path(rec.worktree_path) / ".git").is_file()
                 or git_ops.current_branch(Path(rec.worktree_path)) != f"goal/{slug}"):
             raise RuntimeError(f"{slug} 缺少原工作区或 PR，无法打回")
         launch_worker(rec, feedback.strip())
@@ -494,9 +504,14 @@ def run_pipeline(repo_root: Path, slug: str) -> int:
 
     # 只有叠栈目标或显式启用自动合并时才跳过人工验收。
     if already_merged_sha or base_branch.startswith("goal/") or cfg.get("auto_merge") is True:
-        current = next(g for g in registry.discover_repo_goals(repo_root) if g.slug == slug)
         try:
-            print(_finish(current))
+            with _repo_lock(repo_root):
+                current = next((g for g in registry.discover_repo_goals(repo_root) if g.slug == slug), None)
+                if current is None:
+                    if registry.load_run_state(repo_root, slug).get("status") == "archived":
+                        return 0
+                    raise RuntimeError(f"未找到活跃目标 {slug}")
+                print(_finish(current))
         except RuntimeError as exc:
             return _pause_with_reasons(repo_root, slug, {}, [str(exc)], supervisor_count)
     else:

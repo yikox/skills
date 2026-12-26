@@ -248,6 +248,24 @@ def _dynamic_footer(rec: registry.GoalRecord | None) -> str:
     return "[Enter] 进 tmux 现场  [b] btw 进项目聊  [Tab] 切焦点  [v] 全部/活跃/归档  [q] 退出"
 
 
+def resolve_btw_workdir(rec: registry.GoalRecord) -> Path:
+    """优先在目标隔离 worktree 中启动 btw；无可用目录时回退到仓库根目录。"""
+    if rec.worktree_path:
+        worktree_path = Path(rec.worktree_path)
+        if worktree_path.is_dir():
+            return worktree_path
+    return rec.repo_root
+
+
+def _run_blocked_message(rec: registry.GoalRecord) -> str:
+    """解释为何当前状态不能通过 [r] 启动或继续执行。"""
+    if rec.status == "awaiting_human":
+        return f"{rec.slug} 等待人工处理，请按 [m] 合并归档或 [f] 反馈打回"
+    if rec.status in ("running", "reviewing", "fixing", "supervising"):
+        return f"{rec.slug} 当前正在运行中"
+    return f"{rec.slug} 当前状态为「{rec.status_label}」，不可启动执行"
+
+
 def _draw_screen(
     stdscr: curses.window,
     attrs: dict[str, int],
@@ -514,7 +532,7 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
                 except Exception as exc:
                     flash_msg = f"启动失败: {exc}"
             else:
-                flash_msg = f"{rec.slug} 当前正在运行中"
+                flash_msg = _run_blocked_message(rec)
             continue
 
         if key in (10, 13, curses.KEY_ENTER):
@@ -536,7 +554,7 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
             btw_cfg = cfg.get("roles", {}).get("btw", {})
             curses.endwin()
             try:
-                workdir = Path(rec.worktree_path) if rec.worktree_path and Path(rec.worktree_path).is_dir() else rec.repo_root
+                workdir = resolve_btw_workdir(rec)
                 runners.run_interactive_btw(workdir, rec.goal_path, btw_cfg)
             except Exception as exc:
                 flash_msg = f"拉起 btw 失败: {exc}"

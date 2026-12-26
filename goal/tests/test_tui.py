@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 GOAL_ROOT = Path(__file__).resolve().parent.parent
 if str(GOAL_ROOT) not in sys.path:
@@ -67,6 +69,44 @@ class TestTuiHelpers(unittest.TestCase):
         self.assertIn("[m]", footer)
         self.assertIn("[f]", footer)
         self.assertIn("[b]", footer)
+
+    def test_run_blocked_message_matches_goal_state(self) -> None:
+        rec = registry.GoalRecord(
+            Path("/tmp/a"), "a", "s1", "s1", "main", "", Path("/tmp/goal.md"), "", False,
+            status="awaiting_human",
+        )
+        message = tui._run_blocked_message(rec)
+        self.assertIn("等待人工处理", message)
+        self.assertIn("[m]", message)
+        self.assertIn("[f]", message)
+
+        rec.status = "archived"
+        self.assertIn("已归档", tui._run_blocked_message(rec))
+
+    def test_resolve_btw_workdir_prefers_existing_worktree_and_falls_back(self) -> None:
+        repo_root = Path("/tmp/repo")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            worktree = Path(temp_dir) / "worktree"
+            worktree.mkdir()
+            rec = registry.GoalRecord(
+                repo_root, "repo", "s1", "s1", "main", "", Path("/tmp/goal.md"), "", False,
+                worktree_path=str(worktree),
+            )
+            self.assertEqual(tui.resolve_btw_workdir(rec), worktree)
+
+            rec.worktree_path = str(worktree / "missing")
+            self.assertEqual(tui.resolve_btw_workdir(rec), repo_root)
+            rec.worktree_path = ""
+            self.assertEqual(tui.resolve_btw_workdir(rec), repo_root)
+
+    def test_prompt_feedback_submit_empty_and_escape(self) -> None:
+        screen = Mock()
+        screen.getmaxyx.return_value = (24, 80)
+        with patch.object(tui.curses, "curs_set"):
+            for keys, expected in [("修复\n", "修复"), ("\n", ""), ("取消\x1b", None)]:
+                with self.subTest(keys=keys):
+                    screen.get_wch.side_effect = list(keys)
+                    self.assertEqual(tui._prompt_feedback(screen), expected)
 
     def test_build_bottom_lines_wraps_long_pause_reasons(self) -> None:
         dummy_path = Path("/tmp/goal.md")

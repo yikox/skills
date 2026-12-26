@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import subprocess
 import sys
@@ -152,6 +153,34 @@ class TestPipelineEndToEnd(unittest.TestCase):
             return main.main(args)
         finally:
             os.chdir(old_cwd)
+
+    def test_auto_and_human_finish_hold_same_repo_lock(self) -> None:
+        slug = "demo-lock"
+        repo = self._init_repo_with_goal(slug)
+        os.environ["GOAL_TEST_SCENARIO"] = "happy"
+        self._enable_auto_merge()
+
+        def check_lock(rec):
+            self.assertEqual(rec.slug, slug)
+            with (repo / ".git/goal-finish.lock").open("a") as probe:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return "已检查锁"
+
+        with patch.object(pipeline, "_finish", side_effect=check_lock) as finish:
+            self.assertEqual(pipeline.run_pipeline(repo, slug), 0)
+            registry.save_run_state(repo, slug, {"status": "awaiting_human"})
+            pipeline.human_action(repo, slug)
+            self.assertEqual(finish.call_count, 2)
+
+    def test_missing_worktree_path_rejects_accept_and_feedback(self) -> None:
+        slug = "demo-no-path"
+        repo = self._init_repo_with_goal(slug)
+        registry.save_run_state(repo, slug, {"status": "awaiting_human", "pr_number": "LOCAL"})
+        with patch.object(pipeline, "Path", side_effect=AssertionError("不应探测当前目录")):
+            for feedback in (None, "调整"):
+                with self.assertRaisesRegex(RuntimeError, "缺少.*工作区"):
+                    pipeline.human_action(repo, slug, feedback)
 
     def test_happy_path_review_fix_merge_archive(self) -> None:
         os.environ["GOAL_TEST_SCENARIO"] = "happy"

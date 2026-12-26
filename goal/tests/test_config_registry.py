@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -163,33 +164,132 @@ class TestConfigAndRegistry(unittest.TestCase):
         self.assertIn("line-1", buf.getvalue())
         self.assertIn("line-2", buf.getvalue())
 
-    def test_merge_pr_skips_delete_branch_and_handles_already_merged(self) -> None:
-        repo = self.root / "repo"
-        wt = self.root / "wt"
-        repo.mkdir()
-        wt.mkdir()
-        with patch("goal_cli.git_ops.use_github_pr", return_value=True), patch(
-            "goal_cli.git_ops.sync_base_branch"
-        ), patch("goal_cli.git_ops.get_head_short_sha", return_value="abc1234"):
-            # 1. 已合并场景应幂等直接返回 mergeCommit
-            with patch(
-                "subprocess.run",
-                return_value=subprocess.CompletedProcess(
-                    args=[], returncode=0, stdout='{"state":"MERGED","mergeCommit":{"oid":"deadbeef123"}}', stderr=""
-                ),
-            ) as mock_view:
-                sha = git_ops.merge_pr(wt, repo, "main", "goal/demo", "1")
-                self.assertEqual(sha, "deadbee")
-                self.assertEqual(mock_view.call_count, 1)
+    def _git(self, cwd: Path, *args: str) -> str:
+        result = subprocess.run(
+            ["git", *args], cwd=cwd, check=True, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        return result.stdout.strip()
 
-            # 2. 未合并场景应从 repo_root 执行 gh pr merge --squash（不带 --delete-branch）
-            with patch("goal_cli.git_ops.get_pr_merge_commit", return_value=None), patch(
-                "subprocess.run", return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-            ) as mock_merge:
-                sha2 = git_ops.merge_pr(wt, repo, "main", "goal/demo", "1")
-                self.assertEqual(sha2, "abc1234")
-                self.assertEqual(mock_merge.call_args[0][0], ["gh", "pr", "merge", "1", "--squash"])
-                self.assertEqual(mock_merge.call_args.kwargs["cwd"], str(repo))
+    def _github_repo(self, name: str = "repo") -> tuple[Path, Path, Path]:
+        """建立真实本地仓库、bare origin 和 goal worktree。"""
+        origin = self.root / f"{name}-origin.git"
+        repo = self.root / name
+        self._git(self.root, "init", "--bare", "-b", "main", str(origin))
+        self._git(self.root, "clone", str(origin), str(repo))
+        self._git(repo, "config", "user.name", "Goal Test")
+        self._git(repo, "config", "user.email", "goal-test@example.invalid")
+        (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+        self._git(repo, "add", "tracked.txt")
+        self._git(repo, "commit", "-m", "base")
+        self._git(repo, "push", "-u", "origin", "main")
+        wt = repo / ".git" / "goal-worktrees" / "demo"
+        self._git(repo, "worktree", "add", "-b", "goal/demo", str(wt), "main")
+        (wt / "goal.txt").write_text("goal change\n", encoding="utf-8")
+        self._git(wt, "add", "goal.txt")
+        self._git(wt, "commit", "-m", "goal change")
+        self._git(wt, "push", "-u", "origin", "goal/demo")
+        return repo, wt, origin
+
+    def _gh_mock(
+        self, repo: Path, wt: Path, origin: Path, *, merged: bool = False,
+    ):
+        """只 mock gh；git subprocess 仍然真实执行，merge 时更新 bare origin。"""
+        real_run = subprocess.run
+        head = self._git(wt, "rev-parse", "HEAD")
+        data = {"state": "OPEN", "headRefOid": head, "baseRefName": "main"}
+
+        def squash():
+            base = self._git(origin, "rev-parse", "main")
+            tree = self._git(wt, "rev-parse", "HEAD^{tree}")
+            oid = self._git(wt, "commit-tree", tree, "-p", base, "-m", "mock squash merge")
+            self._git(wt, "push", "origin", f"{oid}:refs/heads/main")
+            data.update(state="MERGED", mergeCommit={"oid": oid})
+
+        if merged:
+            squash()
+
+        def mock_run(cmd, *args, **kwargs):
+            if not cmd or cmd[0] != "gh":
+                return real_run(cmd, *args, **kwargs)
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(data), "")
+            if cmd[:3] == ["gh", "pr", "merge"]:
+                self.assertEqual(git_ops.current_branch(repo), "main")
+                squash()
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            raise AssertionError(f"unexpected gh command: {cmd}")
+
+        return patch("subprocess.run", side_effect=mock_run), data
+
+    def test_merge_pr_switches_to_base_and_fast_forwards_after_github_merge(self) -> None:
+        repo, wt, origin = self._github_repo()
+        self._git(repo, "checkout", "-b", "elsewhere")
+        draft = repo / "docs/goals/demo/goal.md"
+        draft.parent.mkdir(parents=True)
+        draft.write_text("待归档草稿")
+        gh_patch, data = self._gh_mock(repo, wt, origin)
+        with patch("goal_cli.git_ops.use_github_pr", return_value=True), gh_patch as mock_run:
+            sha = git_ops.merge_pr(wt, repo, "main", "goal/demo", "17")
+        self.assertEqual(git_ops.current_branch(repo), "main")
+        self.assertEqual(self._git(repo, "rev-parse", "HEAD"), data["mergeCommit"]["oid"])
+        self.assertEqual(sha, str(data["mergeCommit"]["oid"])[:7])
+        merge_cmd = next(c.args[0] for c in mock_run.call_args_list if c.args[0][:3] == ["gh", "pr", "merge"])
+        self.assertEqual(merge_cmd, ["gh", "pr", "merge", "17", "--squash", "--match-head-commit", data["headRefOid"]])
+
+    def test_merge_pr_retry_on_already_merged_pr_syncs_base(self) -> None:
+        repo, wt, origin = self._github_repo("retry")
+        self._git(repo, "checkout", "-b", "elsewhere")
+        gh_patch, data = self._gh_mock(repo, wt, origin, merged=True)
+        with patch("goal_cli.git_ops.use_github_pr", return_value=True), gh_patch as mock_run:
+            sha = git_ops.merge_pr(wt, repo, "main", "goal/demo", "17")
+        self.assertEqual(sha, str(data["mergeCommit"]["oid"])[:7])
+        self.assertEqual(self._git(repo, "rev-parse", "HEAD"), data["mergeCommit"]["oid"])
+        self.assertFalse(any(c.args[0][:3] == ["gh", "pr", "merge"] for c in mock_run.call_args_list))
+
+    def test_merge_pr_rejects_dirty_tracked_base_before_remote_merge(self) -> None:
+        repo, wt, origin = self._github_repo("dirty-base")
+        (repo / "tracked.txt").write_text("local uncommitted change\n", encoding="utf-8")
+        gh_patch, _ = self._gh_mock(repo, wt, origin)
+        with patch("goal_cli.git_ops.use_github_pr", return_value=True), gh_patch as mock_run:
+            with self.assertRaisesRegex(RuntimeError, "基线工作区存在未提交改动"):
+                git_ops.merge_pr(wt, repo, "main", "goal/demo", "17")
+        self.assertFalse(any(c.args[0][:3] == ["gh", "pr", "merge"] for c in mock_run.call_args_list))
+        self.assertEqual(self._git(repo, "status", "--porcelain"), "M tracked.txt")
+
+    def test_merge_pr_rejects_head_or_base_mismatch_before_remote_merge(self) -> None:
+        for mismatch in ("head", "base"):
+            with self.subTest(mismatch=mismatch):
+                repo, wt, origin = self._github_repo(f"mismatch-{mismatch}")
+                gh_patch, data = self._gh_mock(repo, wt, origin)
+                if mismatch == "head":
+                    (wt / "goal.txt").write_text("现场修改")
+                    self._git(wt, "commit", "-am", "未推送的现场提交")
+                else:
+                    data["baseRefName"] = "other"
+                with patch("goal_cli.git_ops.use_github_pr", return_value=True), gh_patch as mocked:
+                    with self.assertRaises(RuntimeError):
+                        git_ops.merge_pr(wt, repo, "main", "goal/demo", "17")
+                self.assertFalse(any(c.args[0][:3] == ["gh", "pr", "merge"] for c in mocked.call_args_list))
+
+    def test_verify_merge_requires_confirmed_pr_and_base_ancestry(self) -> None:
+        repo, wt, origin = self._github_repo("verify")
+        gh_patch, data = self._gh_mock(repo, wt, origin, merged=True)
+        with gh_patch:
+            with self.assertRaisesRegex(RuntimeError, "merge-base"):
+                git_ops.verify_merge(wt, repo, "17", "main")
+            self._git(repo, "fetch", "origin", "main")
+            self._git(repo, "merge", "--ff-only", "FETCH_HEAD")
+            git_ops.verify_merge(wt, repo, "17", "main")
+            data["headRefOid"] = "wrong"
+            with self.assertRaisesRegex(RuntimeError, "提交不一致"):
+                git_ops.verify_merge(wt, repo, "17", "main")
+
+    def test_check_goal_worktree_rejects_tracked_changes(self) -> None:
+        _, wt, _ = self._github_repo("dirty-wt")
+        (wt / "tracked.txt").write_text("changed\n", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "存在未提交改动"):
+            git_ops.check_goal_worktree(wt, "demo")
 
 
 if __name__ == "__main__":

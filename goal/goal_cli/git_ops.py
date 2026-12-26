@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from datetime import datetime
@@ -201,6 +202,31 @@ def get_pr_merge_commit(cwd: Path, pr_ref: str) -> str | None:
     return str(oid)[:7] or "merged"
 
 
+def _checked_pr(worktree: Path, base: Path, pr: str, base_branch: str) -> dict:
+    result = subprocess.run(
+        ["gh", "pr", "view", pr, "--json", "state,headRefOid,mergeCommit,baseRefName"],
+        cwd=base, capture_output=True, text=True,
+    )
+    if result.returncode:
+        raise RuntimeError(f"查询 PR 失败：{result.stderr.strip()}")
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("无法解析 PR 状态，请核对后重试") from exc
+    if data.get("baseRefName") != base_branch:
+        raise RuntimeError(f"PR 基线与 {base_branch} 不一致，请核对目标分支")
+    if data.get("headRefOid") != _run_git(worktree, ["rev-parse", "HEAD"]).stdout.strip():
+        raise RuntimeError("PR 与工作区提交不一致，请检查是否有未推送的提交并重新审稿")
+    return data
+
+
+def _sync_pr_base(base: Path, branch: str) -> None:
+    _run_git(base, ["fetch", "origin", branch])
+    _run_git(base, ["merge", "--ff-only", "FETCH_HEAD"])
+    if _run_git(base, ["rev-parse", "HEAD"]).stdout != _run_git(base, ["rev-parse", "FETCH_HEAD"]).stdout:
+        raise RuntimeError(f"本地 {branch} 有未推送提交，请先同步基线")
+
+
 def merge_pr(
     worktree: Path,
     repo_root: Path,
@@ -212,22 +238,30 @@ def merge_pr(
     if pr_ref and pr_ref != "LOCAL":
         if not use_github_pr(repo_root):
             raise RuntimeError("无法访问原 GitHub PR，请检查 gh 和 origin 后重试")
-        already_merged = get_pr_merge_commit(repo_root, pr_ref)
-        if already_merged:
-            sync_base_branch(repo_root, base_branch)
-            return already_merged
-        res = subprocess.run(
-            ["gh", "pr", "merge", pr_ref, "--squash"],
-            cwd=str(repo_root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            check=False,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(f"合并 PR 失败: {res.stderr.strip()}")
-        sync_base_branch(repo_root, base_branch)
-        return get_head_short_sha(repo_root)
+        data = _checked_pr(worktree, repo_root, pr_ref, base_branch)
+        if data.get("state") not in ("OPEN", "MERGED"):
+            raise RuntimeError("PR 已关闭或状态未知，无法合并")
+        # 只允许未跟踪的目标草稿与审稿记录，避免携带已暂存的改动切换分支。
+        changes = _run_git(repo_root, ["status", "--porcelain", "--untracked-files=all"])
+        if any(not re.fullmatch(r"\?\? docs/goals/[^/]+/(goal|review)\.md", line)
+               for line in changes.stdout.splitlines()):
+            raise RuntimeError("基线工作区存在未提交改动，请先处理后重试")
+        if current_branch(repo_root) != base_branch:
+            _run_git(repo_root, ["checkout", base_branch])
+        _sync_pr_base(repo_root, base_branch)
+        if data["state"] == "OPEN":
+            res = subprocess.run(
+                ["gh", "pr", "merge", pr_ref, "--squash", "--match-head-commit", data["headRefOid"]],
+                cwd=str(repo_root), capture_output=True, text=True,
+            )
+            if res.returncode:
+                raise RuntimeError(f"合并 PR 失败: {res.stderr.strip()}")
+            _sync_pr_base(repo_root, base_branch)
+            data = _checked_pr(worktree, repo_root, pr_ref, base_branch)
+        merged = (data.get("mergeCommit") or {}).get("oid")
+        if data.get("state") != "MERGED" or not merged:
+            raise RuntimeError("尚未确认 PR 已合并，保留工作区，请稍后重试")
+        return merged[:7]
 
     # 本地/测试 Git 仓库合并路径
     cur_branch = _run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
@@ -256,14 +290,9 @@ def verify_merge(worktree: Path, base: Path, pr: str, base_branch: str) -> None:
     if pr == "LOCAL":
         _run_git(base, ["merge-base", "--is-ancestor", get_head_short_sha(worktree), base_branch])
         return
-    result = subprocess.run(
-        ["gh", "pr", "view", pr, "--json", "state,headRefOid,mergeCommit,baseRefName"],
-        cwd=base, capture_output=True, text=True,
-    )
-    data = json.loads(result.stdout) if result.returncode == 0 else {}
+    data = _checked_pr(worktree, base, pr, base_branch)
     merged = (data.get("mergeCommit") or {}).get("oid")
-    if (data.get("state") != "MERGED" or not merged or data.get("baseRefName") != base_branch
-            or data.get("headRefOid") != _run_git(worktree, ["rev-parse", "HEAD"]).stdout.strip()):
+    if data.get("state") != "MERGED" or not merged:
         raise RuntimeError("尚未确认当前提交已合入目标分支，保留工作区，请核对 PR")
     _run_git(base, ["merge-base", "--is-ancestor", merged, base_branch])
 

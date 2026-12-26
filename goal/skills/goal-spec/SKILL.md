@@ -11,7 +11,7 @@ description: 根据需求讨论结果生成标准 goal 文档（docs/goals/<slug
 
 1. **确定 `slug`**：用简短英文 kebab-case 命名（如 `topbar-button-redesign`、`export-csv-flow`）。
 2. **检查冲突**：目标路径为 `docs/goals/<slug>/goal.md`。若同名目录或归档已存在，先询问用户是更新还是换名，不静默覆盖。
-3. **确定基线分支**：用户指定的基线优先。当前处于未归档父目标的分支或 worktree 时，默认沿用 `base_branch: goal/<parent>`，在父 worktree 起草。其他情况下沿用当前开发分支，无明确基线时使用仓库主干。
+3. **确定基线分支**：用户指定的基线优先。当前处于未归档父目标的分支或 worktree 时，默认沿用 `base_branch: goal/<parent>`，在父 worktree 起草**独立的叠栈子目标**——必须新建独立的 `<child>` slug 写入 `docs/goals/<child>/goal.md`，**严禁直接重写父目标的 `docs/goals/<parent>/goal.md`**（除非用户明确要求修改父文档本身）。其他情况下沿用当前开发分支，无明确基线时使用仓库主干。
 
 ## 文档格式契约
 

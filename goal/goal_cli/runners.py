@@ -238,12 +238,31 @@ def run_role(
     raise ValueError(f"不支持的 CLI 类型: {cli}")
 
 
-def run_interactive_btw(repo_path: Path, goal_path: Path, role_cfg: dict[str, Any]) -> int:
+def build_btw_prompt(goal_path: Path, slug: str = "", status: str = "") -> str:
+    """构造交互式 btw 会话的初始上下文提示。"""
+    if status == "awaiting_human" and slug:
+        return (
+            f"我们当前处于父目标 `{slug}`（分支 `goal/{slug}`，待人工验收）的 worktree 现场，目标文档为：{goal_path}。"
+            "请先读取它，配合我体验、微调代码或讨论后续需求。"
+            f"如果我要在此基础上做后续补齐/二期开发，请引导我基于 `goal/{slug}` 起草**独立的叠栈子目标**"
+            f"（新建独立 `<child>` slug、写入 `docs/goals/<child>/goal.md` 且 `base_branch: goal/{slug}`），"
+            f"**不要重写父目标的 `docs/goals/{slug}/goal.md`**。"
+        )
+    return f"我们正在讨论当前项目的目标文档：{goal_path}。请先读取它，随时配合我探讨或处理相关问题。"
+
+
+def run_interactive_btw(
+    repo_path: Path,
+    goal_path: Path,
+    role_cfg: dict[str, Any],
+    slug: str = "",
+    status: str = "",
+) -> int:
     """在目标项目目录拉起交互式对话 Agent（btw），带上当前 goal 上下文。"""
     cli = str(role_cfg.get("cli") or "codex").strip()
     model = str(role_cfg.get("model") or "").strip()
     extra_args = [str(a) for a in role_cfg.get("args", [])]
-    context_prompt = f"我们正在讨论当前项目的目标文档：{goal_path}。请先读取它，随时配合我探讨或处理相关问题。"
+    context_prompt = build_btw_prompt(goal_path, slug=slug, status=status)
 
     if cli == "mock":
         return 0

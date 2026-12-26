@@ -151,6 +151,16 @@ class TestConfigAndRegistry(unittest.TestCase):
             self.assertTrue(btw_cmd[1].startswith("--prompt-interactive="))
             self.assertEqual(btw_cmd[2:], ["--model", "gemini-4-neon-high"])
 
+    def test_build_btw_prompt_guides_stacked_child_for_awaiting_human(self) -> None:
+        goal_path = self.root / "docs" / "goals" / "macos-native-app" / "goal.md"
+        stacked_prompt = runners.build_btw_prompt(goal_path, slug="macos-native-app", status="awaiting_human")
+        self.assertIn("base_branch: goal/macos-native-app", stacked_prompt)
+        self.assertIn("不要重写父目标的 `docs/goals/macos-native-app/goal.md`", stacked_prompt)
+
+        default_prompt = runners.build_btw_prompt(goal_path, slug="macos-native-app", status="idle")
+        self.assertNotIn("不要重写父目标", default_prompt)
+        self.assertIn(str(goal_path), default_prompt)
+
     def test_streaming_forwards_output_and_isolates_stdin(self) -> None:
         buf = io.StringIO()
         with patch.dict(os.environ, {"GOAL_QUIET_STREAM": "0"}), patch.object(sys, "stdout", buf):

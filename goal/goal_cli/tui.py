@@ -561,7 +561,7 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
             curses.endwin()
             try:
                 workdir = resolve_btw_workdir(rec)
-                runners.run_interactive_btw(workdir, rec.goal_path, btw_cfg)
+                runners.run_interactive_btw(workdir, rec.goal_path, btw_cfg, slug=rec.slug, status=rec.status)
             except Exception as exc:
                 flash_msg = f"拉起 btw 失败: {exc}"
             finally:

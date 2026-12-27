@@ -585,6 +585,17 @@ def _tui_loop(stdscr: curses.window, cwd: Path | None) -> int:
             if rec.status != "awaiting_human":
                 flash_msg = f"{rec.slug} 当前状态为「{rec.status_label}」，不可合并归档"
             else:
+                _draw_screen(
+                    stdscr,
+                    attrs,
+                    records,
+                    selected_idx,
+                    doc_scroll,
+                    cur_log_scroll,
+                    focus,
+                    view_mode,
+                    f"正在合并并归档 {rec.slug}，请稍候...",
+                )
                 try:
                     flash_msg = pipeline.human_action(rec.repo_root, rec.slug, feedback=None)
                 except RuntimeError as exc:

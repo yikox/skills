@@ -283,6 +283,24 @@ class TestConfigAndRegistry(unittest.TestCase):
         self.assertTrue(local_config.is_file())
         self.assertTrue(json.loads(local_config.read_text(encoding="utf-8"))["auto_merge"])
 
+    def test_unexpected_baseline_changes_ignores_parent_review_md(self) -> None:
+        repo, _, _ = self._github_repo("parent-review")
+        review_file = repo / "docs" / "goals" / "parent" / "review.md"
+        review_file.parent.mkdir(parents=True)
+        review_file.write_text("round 1\n", encoding="utf-8")
+        self._git(repo, "add", str(review_file))
+        self._git(repo, "commit", "-m", "add parent review")
+        review_file.write_text("round 2\n", encoding="utf-8")
+
+        self.assertEqual(git_ops._unexpected_baseline_changes(repo, "goal/parent"), [])
+        self.assertEqual(
+            git_ops._unexpected_baseline_changes(repo, "main"),
+            ["docs/goals/parent/review.md"],
+        )
+
+        (repo / "tracked.txt").write_text("dirty\n", encoding="utf-8")
+        self.assertEqual(git_ops._unexpected_baseline_changes(repo, "goal/parent"), ["tracked.txt"])
+
     def test_merge_pr_rejects_staged_file_before_remote_merge(self) -> None:
         repo, wt, origin = self._github_repo("staged-base")
         staged = repo / "staged.txt"

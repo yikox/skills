@@ -226,6 +226,21 @@ def _sync_pr_base(base: Path, branch: str) -> None:
         raise RuntimeError(f"本地 {branch} 有未推送提交，请先同步基线")
 
 
+def _unexpected_baseline_changes(repo_root: Path, base_branch: str) -> list[str]:
+    """返回会阻断合并的基线工作区已跟踪改动（忽略本地配置及父目标自产的 review.md）。"""
+    changes = _run_git(repo_root, ["status", "--porcelain", "--untracked-files=no"])
+    allowed = f"docs/goals/{base_branch.removeprefix('goal/')}/review.md" if base_branch.startswith("goal/") else ""
+    dirty: list[str] = []
+    for raw in changes.stdout.splitlines():
+        if not raw.strip():
+            continue
+        path = raw[3:].strip().strip('"')
+        if allowed and path == allowed:
+            continue
+        dirty.append(path or raw.strip())
+    return dirty
+
+
 def merge_pr(
     worktree: Path,
     repo_root: Path,
@@ -240,10 +255,9 @@ def merge_pr(
         data = _checked_pr(worktree, repo_root, pr_ref, base_branch)
         if data.get("state") not in ("OPEN", "MERGED"):
             raise RuntimeError("PR 已关闭或状态未知，无法合并")
-        # 忽略本地配置等未跟踪文件，但阻止切换基线时携带已跟踪改动。
-        changes = _run_git(repo_root, ["status", "--porcelain", "--untracked-files=no"])
-        if changes.stdout:
-            raise RuntimeError("基线工作区存在未提交改动，请先处理后重试")
+        dirty = _unexpected_baseline_changes(repo_root, base_branch)
+        if dirty:
+            raise RuntimeError(f"基线工作区存在未提交改动，请先处理后重试（{', '.join(dirty[:3])}）")
         if current_branch(repo_root) != base_branch:
             _run_git(repo_root, ["checkout", base_branch])
         _sync_pr_base(repo_root, base_branch)

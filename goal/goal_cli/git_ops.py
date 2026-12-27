@@ -223,6 +223,12 @@ def _sync_pr_base(base: Path, branch: str) -> None:
     _run_git(base, ["fetch", "origin", branch])
     _run_git(base, ["merge", "--ff-only", "FETCH_HEAD"])
     if _run_git(base, ["rev-parse", "HEAD"]).stdout != _run_git(base, ["rev-parse", "FETCH_HEAD"]).stdout:
+        if branch.startswith("goal/"):
+            is_anc = _run_git(base, ["merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD"], check=False)
+            if is_anc.returncode == 0:
+                _run_git(base, ["push", "origin", branch])
+                _run_git(base, ["fetch", "origin", branch])
+                return
         raise RuntimeError(f"本地 {branch} 有未推送提交，请先同步基线")
 
 

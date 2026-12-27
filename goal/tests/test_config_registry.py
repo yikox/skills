@@ -301,6 +301,27 @@ class TestConfigAndRegistry(unittest.TestCase):
         (repo / "tracked.txt").write_text("dirty\n", encoding="utf-8")
         self.assertEqual(git_ops._unexpected_baseline_changes(repo, "goal/parent"), ["tracked.txt"])
 
+    def test_sync_pr_base_pushes_ahead_goal_branch_but_rejects_ahead_main(self) -> None:
+        repo, _, origin = self._github_repo("sync-ahead")
+        self._git(repo, "checkout", "-b", "goal/parent")
+        self._git(repo, "push", "-u", "origin", "goal/parent")
+        (repo / "parent.txt").write_text("ahead\n", encoding="utf-8")
+        self._git(repo, "add", "parent.txt")
+        self._git(repo, "commit", "-m", "ahead on parent")
+
+        git_ops._sync_pr_base(repo, "goal/parent")
+        self.assertEqual(
+            self._git(repo, "rev-parse", "HEAD"),
+            self._git(repo, "rev-parse", "origin/goal/parent"),
+        )
+
+        self._git(repo, "checkout", "main")
+        (repo / "main.txt").write_text("ahead main\n", encoding="utf-8")
+        self._git(repo, "add", "main.txt")
+        self._git(repo, "commit", "-m", "ahead on main")
+        with self.assertRaisesRegex(RuntimeError, "本地 main 有未推送提交"):
+            git_ops._sync_pr_base(repo, "main")
+
     def test_merge_pr_rejects_staged_file_before_remote_merge(self) -> None:
         repo, wt, origin = self._github_repo("staged-base")
         staged = repo / "staged.txt"

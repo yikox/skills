@@ -29,11 +29,8 @@
 | `using-cursor-cli` | 低带宽调度本地 Cursor Agent CLI 做分析、规划、结构化自动化或隔离代码修改 |
 | `using-claude-cli` | 低带宽调度本地 Claude Code CLI 做分析、规划、结构化自动化或隔离代码修改 |
 | `using-codex-cli` | 低带宽调度本地 Codex CLI 做分析、规划、结构化自动化或隔离代码修改 |
-| `goal-discuss` | 以领域专业从业者视角辅助讨论需求，对齐产品最终形态与交付验收方式 |
-| `goal-spec` | 将讨论定稿落盘为 `docs/goals/<slug>/goal.md`，只描述最终形态与交付验收标准 |
-| `goal-run` | 启动或管理后台交付：运行目标、处理主干目标人工验收/反馈，并查看叠栈子目标合入流程 |
 
-大多数 skill 由 agent 按 `description` 自行判断是否加载;`code-review` 仅在显式调用时加载；三个 CLI 调度 skill 也只在显式调用 `$using-*-cli` 或明确点名对应 CLI 时加载。`goal-*` 是一套配套的需求到交付入口（`goal-discuss` → `goal-spec` → `goal-run` 触发 `goal` 后台脱手流水线）。
+大多数 skill 由 agent 按 `description` 自行判断是否加载;`code-review` 仅在显式调用时加载；三个 CLI 调度 skill 也只在显式调用 `$using-*-cli` 或明确点名对应 CLI 时加载。
 
 ## 仓库结构
 
@@ -41,7 +38,6 @@
 AGENTS.md   # 本仓库约定(AI 协作规则唯一事实源)
 CLAUDE.md   # @AGENTS.md 引入
 zh/         # 独立 skill 源码,每个 skill 子目录含 SKILL.md,可带按需读取的专题文档
-goal/       # goal 套件:TUI 后台任务看板、tmux 托管编排 CLI 与配套 3 个 goal-* skill
 install.sh  # 安装脚本
 skill-hub/  # 本机 Skill 全盘扫描、软链去重与 AI 工具快捷启动台 (含 Skill Hub.app)
 ```
